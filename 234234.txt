@@ -2612,7 +2612,7 @@ local function Main()
 					if allowedKeys[normalizeFruitKey(k.Name)] or allowedKeys[normalizeFruitKey(k.DisplayName)] then
 						return k
 					end
-				elseif k.Value < 2500000 then
+				elseif k.Value < 2800000 then
 					return k
 				end
 			end
@@ -8903,7 +8903,7 @@ local function Main()
 					local accepted = false
 					if type(price) == "number" and price >= 1000000 and price < mhug then
 						if #allow == 0 then
-							accepted = price < 2500000
+							accepted = price < 2800000
 						else
 							for _, allowedName in allow do
 								if key == normalizeFruitKey(allowedName) then accepted = true; break end
