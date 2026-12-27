@@ -137,13 +137,16 @@ local function SetSub(text)
 end
 local threads, connections, collisions = {}, {}, setmetatable({}, { __mode = "k" })
 local FarmLevelQuest
-local meleeDisplay = { ["Black Leg"] = "Dark Step", ["Fishman Karate"] = "Water Kung Fu" }
+local meleeDisplay = { ["Black Leg"] = "Dark Step", ["Fishman Karate"] = "Water Kung Fu", ["Dragon Claw"] = "Dragon Breath" }
 local function CanonicalMelee(name)
 	if name == "Dark Step" then
 		return "Black Leg"
 	end
 	if name == "Water Kung Fu" then
 		return "Fishman Karate"
+	end
+	if name == "Dragon Breath" then
+		return "Dragon Claw"
 	end
 	return name
 end
@@ -4688,8 +4691,9 @@ local function Main()
 				local definition = itemDefinitions[row.ItemId]
 				local name = definition and definition.Id and definition.Id.StorageKey
 				if name and row.Key == "Mastery" then
-					if tfind(MeleesTable, name) then
-						SS.Melees[CanonicalMelee(name)] = row.Value
+					local canon = CanonicalMelee(name)
+					if tfind(MeleesTable, canon) then
+						SS.Melees[canon] = row.Value
 						mutated = true
 					elseif SS.Backpack and SS.Backpack[name] then
 						SS.Backpack[name].Mastery = row.Value
@@ -7075,6 +7079,15 @@ local function Main()
 				SharkmanKarate = "Sea Soldier",
 			},
 		}
+		local sea2Teachers = {
+			BlackLeg = { -4752.43213, 33.9298477, -4848.03906 },
+			Electro = { -4866.15039, 33.9298477, -4767.10254 },
+			FishmanKarate = { -4957.67041, 35.9498367, -4665.59961 },
+			DragonClaw = { 699.028992, 185.660995, 654.89502 },
+			Superhuman = { 1377.125, 246.542007, -5189.95117 },
+			DeathStep = { 6356.47217, 296.100006, -6762.771 },
+			SharkmanKarate = { -2599.62183, 238.198334, -10315.998 },
+		}
 		local sea3Teachers = {
 			DeathStep = { -4999.23, 314.01, -3221.57 },
 			ElectricClaw = { -10371.47, 330.76, -10131.42 },
@@ -7192,7 +7205,7 @@ local function Main()
 					API.AllowUnderground = nil
 					return true
 				end
-				local point = SeaIndex == 3 and sea3Teachers[id]
+				local point = (SeaIndex == 3 and sea3Teachers[id]) or (SeaIndex == 2 and sea2Teachers[id])
 				local destination = pivot
 					or point and CFrame.new(table.unpack(point))
 					or workspace:FindFirstChild("NPCs") and getpos(teacher)
@@ -7258,36 +7271,40 @@ local function Main()
 			local existing = receipt(name)
 			local owned = SS.Melees[name] ~= nil or existing ~= nil
 			local pending = Storage:Get(paymentKey)
-			if
-				pending
-				and pending.response == "nil"
-				and not pending.transportUncertain
-				and pending.paidBeli == 0
-				and pending.paidFragments == 0
-			then
-				nextInventoryRefresh = 0
-				local refreshed = pcall(RefreshInventory)
-				if
-					refreshed
-					and API.InventoryKnown
-					and (not pending.beforeBeli or data.Beli.Value >= pending.beforeBeli)
-					and (not pending.beforeFragments or data.Fragments.Value >= pending.beforeFragments)
-				then
-					existing = receipt(name)
-					owned = SS.Melees[name] ~= nil or existing ~= nil
-					pending = nil
-					savePayment(paymentKey)
-				end
-			end
 			local retry = id == "DragonClaw" and API.RetryDragonClaw == true
 			if pending then
-				if not owned and not retry then
-					API.LastMeleePurchase = pending
-					SetSub(name .. " | payment needs verification")
-					error(blocked, 0)
+				if not owned then
+					nextInventoryRefresh = 0
+					local refreshed = pcall(RefreshInventory)
+					existing = receipt(name)
+					owned = SS.Melees[name] ~= nil or existing ~= nil
+					if not owned then
+						local offerOk, serverOwned = pcall(previousBuy, id, true)
+						if offerOk and (serverOwned == true or (id == "DragonClaw" and serverOwned == 1)) then
+							owned = true
+						end
+					end
+					if not owned then
+						local noSpend = (tonumber(pending.paidBeli) or 0) == 0
+							and (tonumber(pending.paidFragments) or 0) == 0
+							and (not pending.beforeBeli or data.Beli.Value >= pending.beforeBeli)
+							and (not pending.beforeFragments or data.Fragments.Value >= pending.beforeFragments)
+						local stale = type(pending.at) ~= "number" or (os.time() - pending.at) >= 60
+						if (noSpend and refreshed and API.InventoryKnown) or stale then
+							pending = nil
+							savePayment(paymentKey)
+						end
+					end
 				end
-				if owned then
-					savePayment(paymentKey)
+				if pending then
+					if not owned and not retry then
+						API.LastMeleePurchase = pending
+						SetSub(name .. " | payment needs verification")
+						error(blocked, 0)
+					end
+					if owned then
+						savePayment(paymentKey)
+					end
 				end
 			end
 			if clk() < (retries[id] or 0) then
@@ -7352,6 +7369,7 @@ local function Main()
 						status = "purchase pending",
 						beforeBeli = beforeBeli,
 						beforeFragments = beforeFragments,
+						at = os.time(),
 					}
 				)
 			end
@@ -7390,6 +7408,7 @@ local function Main()
 			row.paidFragments = mmax(0, beforeFragments - data.Fragments.Value)
 			row.beforeBeli = beforeBeli
 			row.beforeFragments = beforeFragments
+			row.at = os.time()
 			row.paymentUnconfirmed = not owned
 				and not confirmed
 				and (
