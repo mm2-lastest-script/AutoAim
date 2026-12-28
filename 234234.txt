@@ -3953,50 +3953,6 @@ local function Main()
 		end
 		local cf = typeof(target) == "CFrame" and target or CFrame.new(target)
 		local raidActive = exiting or API.IsRaidActive and API.IsRaidActive()
-		if not raidActive and SeaIndex == 1 then
-			local upper = root.Position.Y > 4000
-			local targetUpper = cf.Position.Y > 4000
-			if skyGateAttempt and (skyGateAttempt.character ~= char or skyGateAttempt.epoch ~= moveEpoch) then
-				skyGateAttempt = nil
-			end
-			if skyGateAttempt and upper ~= skyGateAttempt.upper then
-				skyGateAttempt = nil
-			end
-			if upper ~= targetUpper and clk() >= skyGateRetryAt then
-				local name = upper and "Exit" or "Entrance"
-				local map = workspace:FindFirstChild("Map")
-				local island = map and map:FindFirstChild(upper and "SkyArea2" or "Sky")
-				local gate = island and island:FindFirstChild(name)
-				if gate and gate.CanTouch ~= false then
-					if not skyGateAttempt then
-						skyGateAttempt =
-							{ name = name, upper = upper, character = char, epoch = moveEpoch, deadline = clk() + 50 }
-					end
-					if (root.Position - gate.Position).Magnitude < 10 then
-						skyGateAttempt.atGate = skyGateAttempt.atGate or clk()
-					end
-					if clk() < skyGateAttempt.deadline and clk() - (skyGateAttempt.atGate or mhug) < 5 then
-						farmCharacter = char
-						farmDoorSide = nil
-						farmMoveEpoch = moveEpoch
-						previousRootPosition = root.Position
-						farmDestination = CFrame.new(gate.Position + Vector3.new(0, 0.5, 0))
-						return
-					end
-					skyGateAttempt = nil
-					skyGateRetryAt = clk() + 45
-				end
-			end
-		end
-		local gateName = not raidActive and SeaIndex == 1 and Support.FishmanGate(root.Position.X, cf.Position.X)
-		if gateName then
-			local map = workspace:FindFirstChild("Map")
-			local gates = map and map:FindFirstChild("TeleportSpawn")
-			local gate = gates and gates:FindFirstChild(gateName)
-			if gate then
-				cf = CFrame.new(gate.Position + Vector3.new(0, 0.5, 0))
-			end
-		end
 		if
 			(root.Position - cf.Position).Magnitude > (SeaIndex == 3 and 3000 or 1000)
 			and clk() - previousPortal > 8
@@ -4034,6 +3990,76 @@ local function Main()
 			if moveEpoch ~= API.ActivityEpoch or not API.ActivityAllowed() or NativeTransition() then
 				ClearFarmMove()
 				return
+			end
+		end
+		local gateName = not raidActive and SeaIndex == 1 and Support.FishmanGate(root.Position.X, cf.Position.X)
+		if gateName then
+			local map = workspace:FindFirstChild("Map")
+			local gates = map and map:FindFirstChild("TeleportSpawn")
+			local gate = gates and gates:FindFirstChild(gateName)
+			local fallbackPos = gateName == "Entrance" and Vector3.new(4050.311, -1.688, -1814.124)
+				or Vector3.new(61170, -2, 1952.8)
+			local gatePos = (gate and gate:IsA("BasePart") and gate.Position) or fallbackPos
+			if gateName == "Exit" and gates then
+				local entrance = gates:FindFirstChild("Entrance")
+				if entrance and entrance:IsA("BasePart") and entrance.CanTouch ~= false then
+					local prevTouch = entrance.CanTouch
+					pcall(setProp, entrance, "CanTouch", false)
+					task.delay(6, function()
+						if entrance.Parent then
+							pcall(setProp, entrance, "CanTouch", prevTouch)
+						end
+					end)
+				end
+			end
+			if gate and (root.Position - gatePos).Magnitude <= 15 then
+				fireTouch(gate)
+				if clk() - previousPortal >= 2 then
+					previousPortal = clk()
+					pcall(GetPortal, cf)
+				end
+			end
+			if root.Parent and Support.FishmanGate(root.Position.X, cf.Position.X) then
+				cf = CFrame.new(gatePos + Vector3.new(0, 0.5, 0))
+			end
+		end
+		if not raidActive and SeaIndex == 1 and not gateName then
+			local upper = root.Position.Y > 4000
+			local targetUpper = cf.Position.Y > 4000
+			if skyGateAttempt and (skyGateAttempt.character ~= char or skyGateAttempt.epoch ~= moveEpoch) then
+				skyGateAttempt = nil
+			end
+			if skyGateAttempt and upper ~= skyGateAttempt.upper then
+				skyGateAttempt = nil
+			end
+			if upper ~= targetUpper and clk() >= skyGateRetryAt then
+				local name = upper and "Exit" or "Entrance"
+				local map = workspace:FindFirstChild("Map")
+				local island = map and map:FindFirstChild(upper and "SkyArea2" or "Sky")
+				local gate = island and island:FindFirstChild(name)
+				if gate and gate.CanTouch ~= false then
+					if not skyGateAttempt then
+						skyGateAttempt =
+							{ name = name, upper = upper, character = char, epoch = moveEpoch, deadline = clk() + 50 }
+					end
+					local gateDist = (root.Position - gate.Position).Magnitude
+					if gateDist <= 15 then
+						fireTouch(gate)
+					end
+					if gateDist < 10 then
+						skyGateAttempt.atGate = skyGateAttempt.atGate or clk()
+					end
+					if clk() < skyGateAttempt.deadline and clk() - (skyGateAttempt.atGate or mhug) < 5 then
+						farmCharacter = char
+						farmDoorSide = nil
+						farmMoveEpoch = moveEpoch
+						previousRootPosition = root.Position
+						farmDestination = CFrame.new(gate.Position + Vector3.new(0, 0.5, 0))
+						return
+					end
+					skyGateAttempt = nil
+					skyGateRetryAt = clk() + 45
+				end
 			end
 		end
 		farmCharacter = char
@@ -6117,7 +6143,7 @@ local function Main()
 		end
 		SetMain("Level Farming | " .. approach.name .. " | Claiming Quest")
 		TweenController.Create(approach.npc + Vector3.new(0, 5, 3))
-		if CaculateDistance(approach.npc) > 10 then
+		if CaculateDistance(approach.npc) > 25 then
 			return
 		end
 		API.Metrics.QuestClaim =
@@ -13911,6 +13937,7 @@ local function Main()
 					main.Size = UDim2.fromOffset(556, minimized and 36 or 250)
 					minBtn.Text = minimized and "+" or "—"
 				end
+				setMinimized(true)
 				local UIS = Services.UserInputService
 				local dragging, dragStart, startPos = false, nil, nil
 				local function setHidden(state)
