@@ -1476,14 +1476,16 @@ local function Main()
 	local X = RS.Modules.Net
 	local w = require(X):RemoteEvent("RegisterAttack", true)
 	local D = require(X):RemoteEvent("RegisterHit", true)
-	local lastSimRadiusAt = -mhug
-	local function ensureSimRadius(force)
-		local now = clk()
-		if not force and now - lastSimRadiusAt < 0.5 then
-			return
+	do
+		local lastSimRadiusAt = -mhug
+		function API.EnsureSimRadius(force)
+			local now = clk()
+			if not force and now - lastSimRadiusAt < 0.5 then
+				return
+			end
+			lastSimRadiusAt = now
+			pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", mhug)
 		end
-		lastSimRadiusAt = now
-		pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", mhug)
 	end
 	local function hitModels(targets)
 		if not API.ActivityAllowed() or #targets == 0 then
@@ -1509,7 +1511,7 @@ local function Main()
 			end
 		end
 		if #hitList > 0 then
-			ensureSimRadius(false)
+			API.EnsureSimRadius(false)
 			local first = trem(hitList, 1)
 			w:FireServer(0.4)
 			D:FireServer(first[2], hitList)
@@ -1543,7 +1545,7 @@ local function Main()
 		if (root.Position - part.Position).Magnitude > 150 then
 			return false
 		end
-		ensureSimRadius(false)
+		API.EnsureSimRadius(false)
 		return pcall(function()
 			w:FireServer(0.4)
 			D:FireServer(part)
@@ -1634,6 +1636,49 @@ local function Main()
 	API.IsBossTarget = IsBossTarget
 	CombatController = { GRAB = true, CurrentIndex = 1 }
 	LastFound = os.time()
+	do
+		local mobCache = {}
+	local function cacheMob(mob)
+		if mob and mob:IsA("Model") then
+			local bucket = mobCache[mob.Name]
+			if not bucket then
+				bucket = {}
+				mobCache[mob.Name] = bucket
+			end
+			bucket[mob] = true
+		end
+	end
+	local function uncacheMob(mob)
+		local bucket = mob and mobCache[mob.Name]
+		if bucket then
+			bucket[mob] = nil
+			if not next(bucket) then
+				mobCache[mob.Name] = nil
+			end
+		end
+	end
+	local function bindEnemyCache(enemies)
+		if not enemies then
+			return
+		end
+		for _, mob in enemies:GetChildren() do
+			cacheMob(mob)
+		end
+		Track(enemies.ChildAdded:Connect(cacheMob))
+		Track(enemies.ChildRemoved:Connect(uncacheMob))
+	end
+	do
+		local wsEnemies = workspace:FindFirstChild("Enemies")
+		if wsEnemies then
+			bindEnemyCache(wsEnemies)
+		else
+			Track(workspace.ChildAdded:Connect(function(ch)
+				if ch.Name == "Enemies" then
+					bindEnemyCache(ch)
+				end
+			end))
+		end
+	end
 	function CombatController.Search(names)
 		if type(names) == "string" then
 			names = { names }
@@ -1643,12 +1688,29 @@ local function Main()
 		end
 		local nearest, nearestDistance = nil, mhug
 		local now = clk()
-		local enemies = workspace:FindFirstChild("Enemies")
-		for _, mob in enemies and enemies:GetChildren() or {} do
-			if tfind(names, mob.Name) and CanFarmMob(mob) and (mob:GetAttribute("TrashHubSkipUntil") or 0) <= now then
-				local distance = CaculateDistance(mob.HumanoidRootPart.Position)
-				if not nearest or distance < nearestDistance then
-					nearest, nearestDistance = mob, distance
+		local useCache = next(mobCache) ~= nil
+		if useCache then
+			for _, mobName in names do
+				local bucket = mobCache[mobName]
+				if bucket then
+					for mob in bucket do
+						if CanFarmMob(mob) and (mob:GetAttribute("TrashHubSkipUntil") or 0) <= now then
+							local distance = CaculateDistance(mob.HumanoidRootPart.Position)
+							if not nearest or distance < nearestDistance then
+								nearest, nearestDistance = mob, distance
+							end
+						end
+					end
+				end
+			end
+		else
+			local enemies = workspace:FindFirstChild("Enemies")
+			for _, mob in enemies and enemies:GetChildren() or {} do
+				if tfind(names, mob.Name) and CanFarmMob(mob) and (mob:GetAttribute("TrashHubSkipUntil") or 0) <= now then
+					local distance = CaculateDistance(mob.HumanoidRootPart.Position)
+					if not nearest or distance < nearestDistance then
+						nearest, nearestDistance = mob, distance
+					end
 				end
 			end
 		end
@@ -1673,11 +1735,28 @@ local function Main()
 		if nearest then
 			return nearest
 		end
-		for _, mob in enemies and enemies:GetChildren() or {} do
-			if tfind(names, mob.Name) and CanFarmMob(mob) and (mob:GetAttribute("FailureCount") or 0) < 2 then
-				local distance = CaculateDistance(mob.HumanoidRootPart.Position)
-				if not nearest or distance < nearestDistance then
-					nearest, nearestDistance = mob, distance
+		if useCache then
+			for _, mobName in names do
+				local bucket = mobCache[mobName]
+				if bucket then
+					for mob in bucket do
+						if CanFarmMob(mob) and (mob:GetAttribute("FailureCount") or 0) < 2 then
+							local distance = CaculateDistance(mob.HumanoidRootPart.Position)
+							if not nearest or distance < nearestDistance then
+								nearest, nearestDistance = mob, distance
+							end
+						end
+					end
+				end
+			end
+		else
+			local enemies = workspace:FindFirstChild("Enemies")
+			for _, mob in enemies and enemies:GetChildren() or {} do
+				if tfind(names, mob.Name) and CanFarmMob(mob) and (mob:GetAttribute("FailureCount") or 0) < 2 then
+					local distance = CaculateDistance(mob.HumanoidRootPart.Position)
+					if not nearest or distance < nearestDistance then
+						nearest, nearestDistance = mob, distance
+					end
 				end
 			end
 		end
@@ -1686,6 +1765,7 @@ local function Main()
 		end
 		return nearest
 	end
+	local missingContext, missingSince, missingLastCheck = nil, nil, nil
 	function CombatController.Attack(h, X, w, D, camp, includeBosses)
 		local pinned = typeof(h) == "Instance" and h or nil
 		local startChar = LocalPlayer.Character
@@ -1696,7 +1776,7 @@ local function Main()
 		then
 			return
 		end
-		ensureSimRadius(true)
+		API.EnsureSimRadius(true)
 		h = pinned and { pinned.Name } or type(h) == "string" and { h } or (h or {})
 		local canTarget = API.CanTargetModel or CanFarmMob
 		for y, L in h do
@@ -1717,6 +1797,9 @@ local function Main()
 			if MonResult and canTarget(MonResult) then
 				L = MonResult.Name
 				LastFound = os.time()
+				missingContext = tostring(API.CurrentTask) .. "\0" .. tostring(L)
+				missingSince = nil
+				missingLastCheck = clk()
 				local bringStarted = false
 				local roundStarted, lastHP, lastDamage
 				local enteredRange = false
@@ -1728,6 +1811,7 @@ local function Main()
 					lastDamage = roundStarted
 				end
 				local attackSecs, lastSec = 0, os.time()
+				local replicaDeadline = clk() + 18
 				while task.wait() do
 					if _G.Stop or API.Paused or not Running() then
 						return
@@ -1770,6 +1854,9 @@ local function Main()
 								C = MonResult:FindFirstChild("Humanoid")
 								p = MonResult:FindFirstChild("HumanoidRootPart")
 							elseif canTarget(MonResult) and MonResult.Parent == RS then
+								if clk() >= replicaDeadline then
+									break
+								end
 								local pivot = MonResult:GetPivot()
 								TweenController.Create(
 									(typeof(pivot) == "CFrame" and pivot or (p and p.CFrame) or CFrame.new())
@@ -1850,8 +1937,26 @@ local function Main()
 					end
 				end
 			elseif not X and not pinned then
-				if (os.time() - LastFound) > 200 then
+				local nowClk = clk()
+				local ctxKey = tostring(API.CurrentTask) .. "\0" .. tostring(L)
+				if missingContext ~= ctxKey or (missingLastCheck and nowClk - missingLastCheck > 5) then
+					missingContext = ctxKey
+					missingSince = nowClk
+				elseif not missingSince then
+					missingSince = nowClk
+				end
+				missingLastCheck = nowClk
+				if nowClk - missingSince >= 200 then
+					missingSince = nowClk
 					LastFound = os.time()
+					if
+						not KeyMustStay()
+						and not API.InCdkDimension
+						and not (API.IsRaidBusy and API.IsRaidBusy())
+						and (not Config.Hop or Config.Hop.Enable ~= false)
+					then
+						API.RequestHop("manual", false)
+					end
 					return
 				end
 				local regions = SS.MobRegions[L]
@@ -1900,6 +2005,7 @@ local function Main()
 				end
 			end
 		end
+	end
 	end
 	FH = { Initalized = false }
 	FunctionsHandler = FH
@@ -2104,7 +2210,7 @@ local function Main()
 		if not progress.KilledBandits then
 			stage = 1
 		elseif not progress.KilledSpring then
-			if SS.Enemies.Jeremy then
+			if CanFarmMob(SS.Enemies.Jeremy) then
 				stage = 2
 			end
 		elseif not progress.DidPlates then
@@ -2678,18 +2784,29 @@ local function Main()
 	FH.Trevor:RegisterMethod("Start", function()
 		local k = FH.Trevor:Get("Fruit")
 		FH.Trevor:Set("Fruit", nil)
-		tins(SS.IgnoreStoreFruits, k.Name)
-		CommF("LoadFruit", k.Name)
-		task.wait()
-		FH.LocalPlayerController.Methods.EquipTool:Call(FruitIdToName(k.Name))
-		CommF("TalkTrevor", "1")
-		CommF("TalkTrevor", "2")
-		CommF("TalkTrevor", "3")
-		task.wait(1)
-		FH.Trevor:Set("IsCompleted", CommF("TalkTrevor", "1") == 0)
+		if not k or not k.Name then
+			return
+		end
+		if not tfind(SS.IgnoreStoreFruits, k.Name) then
+			tins(SS.IgnoreStoreFruits, k.Name)
+		end
+		local ok, err = xpcall(function()
+			CommF("LoadFruit", k.Name)
+			task.wait()
+			FH.LocalPlayerController.Methods.EquipTool:Call(FruitIdToName(k.Name))
+			CommF("TalkTrevor", "1")
+			CommF("TalkTrevor", "2")
+			CommF("TalkTrevor", "3")
+			task.wait(1)
+			FH.Trevor:Set("IsCompleted", CommF("TalkTrevor", "1") == 0)
+		end, debug.traceback)
 		local index = tfind(SS.IgnoreStoreFruits, k.Name)
-		if index then
+		while index do
 			trem(SS.IgnoreStoreFruits, index)
+			index = tfind(SS.IgnoreStoreFruits, k.Name)
+		end
+		if not ok then
+			error(err, 0)
 		end
 	end)
 	Storage = { WRITE_DELAY = 0.5, MAX_RETRIES = 5, Data = {} }
@@ -3168,7 +3285,7 @@ local function Main()
 				end
 				pcall(writefile, file, http:JSONEncode(record))
 			end
-			local busy, nextTry, cache, cacheAt, cachePartial = false, 0, {}, -mhug, false
+			local busy, nextTry, cache, cacheAt = false, 0, {}, -mhug
 			local attempt, currentReason, onTeleportConn = 0, nil, nil
 			local function currentJob()
 				local b = getBrowser()
@@ -3270,7 +3387,7 @@ local function Main()
 					current = listCurJob
 				end
 				if okL and type(listMap) == "table" and next(listMap) ~= nil then
-					cache, cacheAt, cachePartial = listMap, clk(), false
+					cache, cacheAt = listMap, clk()
 					return listMap
 				end
 				local maxBuckets = 45
@@ -3318,7 +3435,6 @@ local function Main()
 				end
 				if next(rows) ~= nil then
 					cache, cacheAt = rows, clk()
-					cachePartial = done < maxBuckets
 				end
 				return rows
 			end
@@ -3326,10 +3442,8 @@ local function Main()
 				if expectedAttempt ~= nil and attempt ~= expectedAttempt then
 					return
 				end
-				if onTeleportConn then
-					pcall(onTeleportConn.Disconnect, onTeleportConn)
-					onTeleportConn = nil
-				end
+				safeDisc(onTeleportConn)
+				onTeleportConn = nil
 				busy = false
 				API.HopInProgress = false
 				if API.Phase == "hopping" then
@@ -3484,10 +3598,8 @@ local function Main()
 						local b = getBrowser()
 						local startClock = clk()
 						local startedAt, fallbackFired = nil, false
-						if onTeleportConn then
-							pcall(onTeleportConn.Disconnect, onTeleportConn)
-							onTeleportConn = nil
-						end
+						safeDisc(onTeleportConn)
+						onTeleportConn = nil
 						if player and player.OnTeleport and type(player.OnTeleport.Connect) == "function" then
 							pcall(function()
 								onTeleportConn = Track(player.OnTeleport:Connect(function(status)
@@ -3551,10 +3663,8 @@ local function Main()
 							task.wait(0.15)
 						end
 						rpcDone = true
-						if onTeleportConn then
-							pcall(onTeleportConn.Disconnect, onTeleportConn)
-							onTeleportConn = nil
-						end
+						safeDisc(onTeleportConn)
+						onTeleportConn = nil
 						if busy and attempt == currentAttempt then
 							failed("Runner paused or stopped", currentAttempt)
 						end
@@ -3621,6 +3731,22 @@ local function Main()
 	local inventoryRevision, fullRefreshSeq = 0, 0
 	local localQtyBaselineSeen = false
 	API.InventoryStale = false
+	function API.ClearUnstorableFruit(name, displayName)
+		local map = SS and SS.UnstorableFruits
+		if type(map) ~= "table" then
+			return
+		end
+		if name then
+			map[name] = nil
+			local toolName = FruitIdToName(name)
+			if toolName ~= "" then
+				map[toolName] = nil
+			end
+		end
+		if displayName then
+			map[displayName] = nil
+		end
+	end
 	local function SyncLocalInventory()
 		if not okRep or not itemRepService or not itemRepKeys then
 			return false
@@ -3655,6 +3781,9 @@ local function Main()
 						if not prev or prev.Count ~= qty or prev.Mastery ~= mastery then
 							mutated = true
 						end
+						if kind == "Blox Fruit" and prev and (prev.Count or 0) > qty then
+							API.ClearUnstorableFruit(name, prev.DisplayName)
+						end
 						bag[name] = {
 							Name = name,
 							DisplayName = (config and config.Display and config.Display.Name)
@@ -3672,6 +3801,9 @@ local function Main()
 							SS.Melees[canon] = mmax(SS.Melees[canon] or 0, mastery)
 						end
 					elseif bag[name] and bag[name].IsOwned ~= true then
+						if bag[name].Type == "Blox Fruit" then
+							API.ClearUnstorableFruit(name, bag[name].DisplayName)
+						end
 						bag[name] = nil
 						mutated = true
 					end
@@ -3687,6 +3819,9 @@ local function Main()
 					and (entry.Type == "Material" or entry.Type == "Blox Fruit")
 					and not seenQty[name]
 				then
+					if entry.Type == "Blox Fruit" then
+						API.ClearUnstorableFruit(name, entry.DisplayName)
+					end
 					bag[name] = nil
 					mutated = true
 				end
@@ -3744,6 +3879,15 @@ local function Main()
 			end
 		end
 		nextInventoryRefresh = clk() + 5
+		local prevBag = SS.Backpack
+		for name, prev in type(prevBag) == "table" and prevBag or {} do
+			if type(prev) == "table" and prev.Type == "Blox Fruit" then
+				local cur = normalized[name]
+				if not cur or (cur.Count or 0) < (prev.Count or 0) then
+					API.ClearUnstorableFruit(name, prev.DisplayName)
+				end
+			end
+		end
 		SS.Backpack = normalized
 		for name, item in normalized do
 			if item.Type == "Melee" then
@@ -3771,6 +3915,34 @@ local function Main()
 	local previousPortal = -mhug
 	local portalInFlight = false
 	local skyGateAttempt, skyGateRetryAt = nil, 0
+	do
+		local fishmanEntranceSaved = nil
+		onCleanup(function()
+			local saved = fishmanEntranceSaved
+			if saved then
+				fishmanEntranceSaved = nil
+				if saved.part and saved.part.Parent then
+					pcall(setProp, saved.part, "CanTouch", saved.prev)
+				end
+			end
+		end)
+		function API.DisableFishmanEntrance(entrance)
+			if not entrance or not entrance:IsA("BasePart") or entrance.CanTouch == false then
+				return
+			end
+			local prevTouch = entrance.CanTouch
+			fishmanEntranceSaved = { part = entrance, prev = prevTouch }
+			pcall(setProp, entrance, "CanTouch", false)
+			EngineTask.delay(6, function()
+				if entrance.Parent then
+					pcall(setProp, entrance, "CanTouch", prevTouch)
+				end
+				if fishmanEntranceSaved and fishmanEntranceSaved.part == entrance then
+					fishmanEntranceSaved = nil
+				end
+			end)
+		end
+	end
 	local function ClearAntiFall(char)
 		for _, target in { char, LocalPlayer.Character, farmCharacter } do
 			if target then
@@ -3926,16 +4098,7 @@ local function Main()
 				or Vector3.new(61170, -2, 1952.8)
 			local gatePos = (gate and gate:IsA("BasePart") and gate.Position) or fallbackPos
 			if gateName == "Exit" and gates then
-				local entrance = gates:FindFirstChild("Entrance")
-				if entrance and entrance:IsA("BasePart") and entrance.CanTouch ~= false then
-					local prevTouch = entrance.CanTouch
-					pcall(setProp, entrance, "CanTouch", false)
-					task.delay(6, function()
-						if entrance.Parent then
-							pcall(setProp, entrance, "CanTouch", prevTouch)
-						end
-					end)
-				end
+				API.DisableFishmanEntrance(gates:FindFirstChild("Entrance"))
 			end
 			if gate and (root.Position - gatePos).Magnitude <= 15 then
 				fireTouch(gate)
@@ -4502,7 +4665,7 @@ local function Main()
 			return
 		end
 		lastBring = clk()
-		ensureSimRadius(false)
+		API.EnsureSimRadius(false)
 		local leash = round.radius or (API.CurrentTask == "RaidController" and 1000 or (Config.BringDistance or 250))
 		local now = clk()
 		local owned, extras, unowned, failed, gathered, spread = 0, 0, 0, 0, 0, 0
@@ -6151,9 +6314,10 @@ local function Main()
 					end
 					local stored = SS.Backpack[original]
 					local count = stored and stored.Count or 0
-					if count == 0 then
-						SS.UnstorableFruits[original] = nil
-						SS.UnstorableFruits[tool.Name] = nil
+					local fullCountOrig = tonumber(SS.UnstorableFruits[original])
+					local fullCountTool = tonumber(SS.UnstorableFruits[tool.Name])
+					if count == 0 or (fullCountOrig and count < fullCountOrig) or (fullCountTool and count < fullCountTool) then
+						API.ClearUnstorableFruit(original, tool.Name)
 					end
 					if SS.UnstorableFruits[original] or SS.UnstorableFruits[tool.Name] then
 						continue
@@ -6194,8 +6358,9 @@ local function Main()
 					end
 					if unstorable then
 						attempt.retryAt = mhug
-						SS.UnstorableFruits[original] = true
-						SS.UnstorableFruits[tool.Name] = true
+						local marker = count > 0 and count or true
+						SS.UnstorableFruits[original] = marker
+						SS.UnstorableFruits[tool.Name] = marker
 					end
 				end
 			end
@@ -8534,6 +8699,7 @@ local function Main()
 			API.RaidActive = false
 		end)
 	end
+	do
 	local expCodes = {
 		"EASTEREXP",
 		"LIGHTNINGABUSE",
@@ -8576,52 +8742,97 @@ local function Main()
 	local ledgerKey = "RedeemCodes:" .. LocalPlayer.UserId
 	local results = Storage:Get(ledgerKey) or {}
 	local beliCodes = { "FUDD10", "fudd10_v2", "Chandler" }
-	local lastRedeemLevel
+	local mustWaitLevel, redeemInFlight = {}, false
+	local function expBoostRemaining()
+		local num = tonumber(LocalPlayer:GetAttribute("ExpBoost")) or 0
+		local at = tonumber(LocalPlayer:GetAttribute("ExpBoostTick")) or tick()
+		return mmax(0, num - (tick() - at))
+	end
 	RedeemAllCodes = function()
-		local level = LocalPlayer.Data.Level.Value
-		if level == lastRedeemLevel or not API.ActivityAllowed() then
+		if redeemInFlight or not API.ActivityAllowed() then
 			return
 		end
-		lastRedeemLevel = level
-		for _, codes in { expCodes, beliCodes } do
-			for _, code in codes do
-				if not Running() then
-					return
-				end
-				local row = results[code]
-				if type(row) == "table" and slower(tostring(row.message or row.response or "")):find("must ", 1, true) then
-					results[code] = nil
-					Storage:Set(ledgerKey, results)
-					Storage:Save()
-					row = nil
-				end
-				if not row then
-					SetMain("Code Redemption | " .. code)
-					local ok, response, extra = pcall(Invoke, Remotes.Redeem, code)
-					local message = type(response) == "string" and response or type(extra) == "string" and extra or ""
-					local text = slower(message)
-					local terminal = not text:find("must ", 1, true) and (response == true
-						or text:find("success", 1, true)
-						or text:find("already", 1, true)
-						or text:find("invalid", 1, true)
-						or text:find("expired", 1, true)
-						or text:find("not found", 1, true)
-						or text:find("does not exist", 1, true))
-					row = {
-						ok = ok,
-						response = tostring(response),
-						message = message,
-						accepted = response == true or text:find("success", 1, true) ~= nil,
-					}
-					if ok and terminal then
-						results[code] = row
-						Storage:Set(ledgerKey, results)
-						Storage:Save()
-					end
-					task.wait(0.25)
+		local level = LocalPlayer.Data.Level.Value
+		local wantExp = level < MaxLevel and expBoostRemaining() <= 0
+		local function codeReady(code)
+			local r = results[code]
+			if type(r) == "table" and slower(tostring(r.message or r.response or "")):find("must ", 1, true) then
+				results[code] = nil
+				Storage:Set(ledgerKey, results)
+				Storage:Save()
+				r = nil
+			end
+			return not r and mustWaitLevel[code] ~= level
+		end
+		local needAny = false
+		for _, code in beliCodes do
+			if codeReady(code) then
+				needAny = true
+				break
+			end
+		end
+		if not needAny and wantExp then
+			for _, code in expCodes do
+				if codeReady(code) then
+					needAny = true
+					break
 				end
 			end
 		end
+		if not needAny then
+			return
+		end
+		redeemInFlight = true
+		local okRun, errRun = xpcall(function()
+			local groups = wantExp and { beliCodes, expCodes } or { beliCodes }
+			for gi, codes in groups do
+				local isExpGroup = wantExp and gi == 2
+				for _, code in codes do
+					if not Running() or not API.ActivityAllowed() then
+						return
+					end
+					if isExpGroup and expBoostRemaining() > 0 then
+						return
+					end
+					if codeReady(code) then
+						SetMain("Code Redemption | " .. code)
+						local ok, response, extra = pcall(Invoke, Remotes.Redeem, code)
+						local message = type(response) == "string" and response or type(extra) == "string" and extra or ""
+						local text = slower(message)
+						local isMust = text:find("must ", 1, true) ~= nil
+						local terminal = not isMust and (response == true
+							or text:find("success", 1, true)
+							or text:find("already", 1, true)
+							or text:find("invalid", 1, true)
+							or text:find("expired", 1, true)
+							or text:find("not found", 1, true)
+							or text:find("does not exist", 1, true))
+						local row = {
+							ok = ok,
+							response = tostring(response),
+							message = message,
+							accepted = response == true or text:find("success", 1, true) ~= nil,
+						}
+						if isMust then
+							mustWaitLevel[code] = level
+						elseif ok and terminal then
+							results[code] = row
+							Storage:Set(ledgerKey, results)
+							Storage:Save()
+						end
+						if isExpGroup and row.accepted then
+							return
+						end
+						task.wait(0.25)
+					end
+				end
+			end
+		end, debug.traceback)
+		redeemInFlight = false
+		if not okRun and not isExpectedCancel(errRun) then
+			error(errRun, 0)
+		end
+	end
 	end
 	local rejoinPending = false
 	API.Rejoin = { attempts = 0 }
@@ -9744,11 +9955,75 @@ local function Main()
 				end
 				return FindTargetInZone("darkbeard") ~= nil
 			end
+			local CollectionService = Services.CollectionService
 			local function killDarkbeard()
 				SetMain("Darkbeard | Defeating Boss")
 				CombatController.Attack("Darkbeard")
 				task.wait(0.4)
 				refreshInv()
+			end
+			local function collectFistChests()
+				if SeaIndex ~= 2 or hasTool("Fist of Darkness") or FindTargetInZone("darkbeard") then
+					return false
+				end
+				local root = currentRoot()
+				if not root then
+					return false
+				end
+				local list = {}
+				for _, x in CollectionService:GetTagged("_ChestTagged") do
+					if
+						x.Parent
+						and x:IsDescendantOf(workspace)
+						and x:GetAttribute("IsDisabled") ~= true
+						and x:FindFirstChildWhichIsA("TouchTransmitter", true) ~= nil
+					then
+						local p = x:IsA("BasePart") and x.Position or (x:IsA("Model") and x:GetPivot().Position)
+						if p then
+							tins(list, { obj = x, pos = p, dist = (root.Position - p).Magnitude })
+						end
+					end
+				end
+				if #list == 0 then
+					return false
+				end
+				table.sort(list, function(a, b)
+					return a.dist < b.dist
+				end)
+				local limit = mmin(#list, 15)
+				local picked = 0
+				for i = 1, limit do
+					if
+						not API.ActivityAllowed()
+						or hasTool("Fist of Darkness")
+						or FindTargetInZone("darkbeard") ~= nil
+						or not API.ApiTargetCooling("darkbeard")
+					then
+						break
+					end
+					local entry = list[i]
+					local chest = entry.obj
+					if chest.Parent and chest:GetAttribute("IsDisabled") ~= true then
+						SetMain("Darkbeard | Chest Fallback (" .. i .. "/" .. limit .. ")")
+						API.AllowUnderground = true
+						local arrived = flyTo(entry.pos + Vector3.new(0, 2.5, 0), 12, 35, function()
+							return hasTool("Fist of Darkness")
+								or FindTargetInZone("darkbeard") ~= nil
+								or not chest.Parent
+								or chest:GetAttribute("IsDisabled") == true
+						end)
+						API.AllowUnderground = nil
+						if arrived and chest.Parent and chest:GetAttribute("IsDisabled") ~= true then
+							local part = chest:IsA("BasePart") and chest or chest:FindFirstChildWhichIsA("BasePart", true)
+							if part then
+								fireTouch(part)
+							end
+							picked += 1
+							task.wait(0.15)
+						end
+					end
+				end
+				return hasTool("Fist of Darkness") or picked > 0
 			end
 			function Darkbeard.HasDarkFragment()
 				return hasDarkFragment()
@@ -9787,6 +10062,10 @@ local function Main()
 				if API.Sea2Unlocks and not API.Sea2Unlocks.death and SS.Enemies["Awakened Ice Admiral"] then
 					SetMain("Darkbeard | Clearing Awakened Ice Admiral")
 					CombatController.Attack("Awakened Ice Admiral")
+					return
+				end
+				if API.ApiTargetCooling and API.ApiTargetCooling("darkbeard") then
+					collectFistChests()
 					return
 				end
 				if Config.Hop and (Config.Hop.Enable == false or Config.Hop.FindDarkbeard == false) then
