@@ -2776,7 +2776,8 @@ local function Main()
 		if k then
 			FH.Trevor:Set("Fruit", k)
 		end
-		if not FH.Trevor:Get("IsCompleted") then
+		if not FH.Trevor:Get("IsCompleted") and clk() >= (FH.Trevor:Get("NextCheck") or 0) then
+			FH.Trevor:Set("NextCheck", clk() + 15)
 			FH.Trevor:Set("IsCompleted", (CommF("TalkTrevor", "1") == 0))
 		end
 		return not FH.Trevor:Get("IsCompleted") and k
@@ -4352,6 +4353,9 @@ local function Main()
 			return require(RS.Modules.Asset.ItemData.ItemStats)
 		end)
 		local nextDynAccAt, dynAccBusy, invRem, equipAct = 0, false, nil, nil
+		onCleanup(function()
+			dynAccBusy = false
+		end)
 		local function equipInvItem(itemId, uid)
 			invRem = invRem or require(RS.Controllers.UI.Inventory.RemoteUtil)
 			equipAct = equipAct or require(RS.PseudoEnum).InventoryAction.EquipItem
@@ -4444,7 +4448,7 @@ local function Main()
 				return
 			end
 			dynAccBusy = true
-			task.spawn(function()
+			EngineTask.spawn(function()
 				pcall(function()
 					if not Running() or LocalPlayer.Character ~= char then
 						return
@@ -6130,7 +6134,7 @@ local function Main()
 					return true
 				end
 				local data = guideData.QuestData
-				return data.Progress and (data.Progress[name] or 0) >= held.Info.Task[name]
+				return data and data.Progress and (data.Progress[name] or 0) >= held.Info.Task[name]
 			end
 			if questDone() then
 				alternateCamp = nil
@@ -6491,7 +6495,6 @@ local function Main()
 		raid:RegisterMethod("Refresh", function()
 			local live = API.FindTargetInZone and API.FindTargetInZone("raidcastle")
 			if live then expires = mmax(expires, clk() + 25); return true end
-			if API.ApiTargetCooling and API.ApiTargetCooling("raidcastle") then return nil end
 			if expires == 0 then
 				return
 			end
@@ -6509,7 +6512,8 @@ local function Main()
 				TweenController.Create(center)
 				return
 			end
-			for _, mob in workspace.Enemies:GetChildren() do
+			local enemies = workspace:FindFirstChild("Enemies")
+			for _, mob in enemies and enemies:GetChildren() or {} do
 				if eligible(mob) then
 					emptySince = nil
 					CombatController.Attack(mob, nil, nil, function()
@@ -6616,7 +6620,21 @@ local function Main()
 			if Config.Hop and (Config.Hop.Enable == false or Config.Hop.FindDarkbeard == false) then
 				return
 			end
-			if API.ApiTargetCooling and API.ApiTargetCooling("darkbeard") then return nil end
+			local dbMod = API.Modules and API.Modules.Darkbeard
+			if API.ApiTargetCooling and API.ApiTargetCooling("darkbeard") then
+				if
+					not (
+						Config.WaitSea2DarkFragment
+						and LocalPlayer.Data.Level.Value >= 1500
+						and API.InventoryKnown
+						and dbMod
+						and dbMod.HasAvailableChest
+						and dbMod.HasAvailableChest()
+					)
+				then
+					return nil
+				end
+			end
 			if Config.WaitSea2DarkFragment and LocalPlayer.Data.Level.Value >= 1500 and API.InventoryKnown then
 				return "Darkbeard"
 			end
@@ -6682,7 +6700,8 @@ local function Main()
 			TweenController.Create(spawn + Vector3.new(0, 25, 0))
 			return
 		end
-		local boss = workspace.Enemies:FindFirstChild(name)
+		local enemies = workspace:FindFirstChild("Enemies")
+		local boss = enemies and enemies:FindFirstChild(name)
 		if CanFarmMob(boss) or LiveBoss(name) then
 			SetMain(route .. " | defeating " .. name)
 			CombatController.Attack(name)
@@ -6693,7 +6712,8 @@ local function Main()
 			SetMain(route .. " | checking spawn for " .. name)
 		end
 		task.wait(3)
-		if CaculateDistance(spawn) > 100 or CanFarmMob(workspace.Enemies:FindFirstChild(name)) then
+		enemies = workspace:FindFirstChild("Enemies")
+		if CaculateDistance(spawn) > 100 or CanFarmMob(enemies and enemies:FindFirstChild(name)) then
 			return
 		end
 		if name == "Don Swan" and FH.ThirdSeaPuzzle.Methods.Refresh:Call() then
@@ -8302,11 +8322,28 @@ local function Main()
 				if not state.finished or not row or row.complete or row.exhausted then
 					return
 				end
+				row.startedAt = row.startedAt or clk()
 				if LocalPlayer:GetAttribute("IslandRaiding") ~= true then
-					row.status = "waiting for native exit transition"
+					if clk() - row.startedAt >= 30 then
+						if currentIsland() == nil then
+							completeExit(false)
+							state.enteredIsland = false
+							state.raidCharacter = nil
+						else
+							row.exhausted = true
+							row.status = "native exit transition timed out"
+							state.status = row.status
+							state.exiting = false
+							state.phase = "awaiting exit"
+							if API.ClearMove then
+								API.ClearMove(true)
+							end
+						end
+					else
+						row.status = "waiting for native exit transition"
+					end
 					return
 				end
-				row.startedAt = row.startedAt or clk()
 				if row.attempts >= 3 or clk() - row.startedAt >= 30 then
 					row.exhausted = true
 					row.status = "native exit unconfirmed; retry window exhausted"
@@ -8435,15 +8472,18 @@ local function Main()
 							return false
 						end
 						while not cancelled() do
-							fought = true
 							local targetHuman = mob:FindFirstChild("Humanoid")
+							if not targetHuman then
+								break
+							end
+							fought = true
 							state.target = {
 								name = mob.Name,
 								healthBefore = targetHuman.Health,
 								startedAt = workspace:GetServerTimeNow(),
 							}
 							local ok, message = pcall(CombatController.Attack, mob, nil, nil, cancelled)
-							state.target.healthAfter = targetHuman.Health
+							state.target.healthAfter = (targetHuman.Parent and targetHuman.Health) or 0
 							state.target.damage = mmax(0, state.target.healthBefore - state.target.healthAfter)
 							if not ok then
 								error(message, 0)
@@ -8845,7 +8885,7 @@ local function Main()
 		API.Rejoin.lastAttempt = clk()
 		API.Rejoin.reason = reason
 		API.Rejoin.status = "requesting"
-		local worker = task.spawn(function()
+		local worker = EngineTask.spawn(function()
 			local ok, issue = pcall(function()
 				Services.TeleportService:Teleport(game.PlaceId, LocalPlayer)
 			end)
@@ -8855,7 +8895,7 @@ local function Main()
 			end
 			rejoinPending = false
 		end)
-		task.delay(30, function()
+		EngineTask.delay(30, function()
 			if rejoinPending then
 				pcall(EngineTask.cancel, worker)
 				rejoinPending = false
@@ -9956,6 +9996,30 @@ local function Main()
 				return FindTargetInZone("darkbeard") ~= nil
 			end
 			local CollectionService = Services.CollectionService
+			local chestAvailCache, nextChestScanAt = false, 0
+			function Darkbeard.HasAvailableChest()
+				if SeaIndex ~= 2 or hasTool("Fist of Darkness") or FindTargetInZone("darkbeard") then
+					return false
+				end
+				if clk() < nextChestScanAt then
+					return chestAvailCache
+				end
+				nextChestScanAt = clk() + 10
+				local found = false
+				for _, x in CollectionService:GetTagged("_ChestTagged") do
+					if
+						x.Parent
+						and x:IsDescendantOf(workspace)
+						and x:GetAttribute("IsDisabled") ~= true
+						and x:FindFirstChildWhichIsA("TouchTransmitter", true) ~= nil
+					then
+						found = true
+						break
+					end
+				end
+				chestAvailCache = found
+				return found
+			end
 			local function killDarkbeard()
 				SetMain("Darkbeard | Defeating Boss")
 				CombatController.Attack("Darkbeard")
@@ -12157,20 +12221,27 @@ local function Main()
 						end
 						queenSeenAt = clk()
 						equipItem("Tushita")
-						SS.ForceSword = "Tushita"
-						if acceptedQueen ~= queen or queenCharacter ~= LocalPlayer.Character then
-							pcall(CommF, "CDKQuest", "StartTrial", "Good")
-							acceptedQueen, queenCharacter = queen, LocalPlayer.Character
-							task.wait(0.25)
-						end
-						while API.ActivityAllowed() and FindTargetInZone("cakequeen") do
-							if clk() - torchEnabledTime < 15 then
-								break
+						local okQueen, queenErr = xpcall(function()
+							SS.ForceSword = "Tushita"
+							if acceptedQueen ~= queen or queenCharacter ~= LocalPlayer.Character then
+								pcall(CommF, "CDKQuest", "StartTrial", "Good")
+								acceptedQueen, queenCharacter = queen, LocalPlayer.Character
+								task.wait(0.25)
 							end
-							CombatController.Attack("Cake Queen")
-						end
+							while API.ActivityAllowed() and FindTargetInZone("cakequeen") do
+								if clk() - torchEnabledTime < 15 then
+									break
+								end
+								CombatController.Attack("Cake Queen")
+							end
+						end, debug.traceback)
 						SS.ForceSword = nil
-						doDimension("Heavenly Dimension")
+						if not okQueen then
+							error(queenErr, 0)
+						end
+						if isInsideDimension("Heavenly Dimension") or (clk() - torchEnabledTime < 15) then
+							doDimension("Heavenly Dimension")
+						end
 					end
 				end
 			end
@@ -12346,8 +12417,9 @@ local function Main()
 					SetMain("Soul Guitar 1/5 | Living Zombies")
 					local zombies, enemies = {}, workspace:FindFirstChild("Enemies")
 					for _, mob in enemies and enemies:GetChildren() or {} do
-						if mob.Name == "Living Zombie" and CanFarmMob(mob) then
-							tins(zombies, mob)
+						local hrp = mob.Name == "Living Zombie" and CanFarmMob(mob) and mob:FindFirstChild("HumanoidRootPart")
+						if hrp then
+							tins(zombies, { mob = mob, dist = CaculateDistance(hrp.Position) })
 						end
 					end
 					if #zombies < 6 then
@@ -12358,12 +12430,11 @@ local function Main()
 						return
 					end
 					table.sort(zombies, function(a, b)
-						return CaculateDistance(a.HumanoidRootPart.Position)
-							< CaculateDistance(b.HumanoidRootPart.Position)
+						return a.dist < b.dist
 					end)
 					local batch = {}
 					for i = 1, 6 do
-						tins(batch, zombies[i])
+						tins(batch, zombies[i].mob)
 					end
 					if hasOwnedItem("Godhuman") then
 						equipItem("Godhuman")
@@ -12410,7 +12481,7 @@ local function Main()
 						return
 					end
 					local center = sumPos / 6
-					pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", mhug)
+					API.EnsureSimRadius(true)
 					local function pinBatch()
 						local alive = {}
 						eachAlive(function(z, zHrp)
@@ -12431,10 +12502,10 @@ local function Main()
 					if cam then
 						cam.CFrame = CFrame.lookAt(cam.CFrame.Position, center)
 					end
-					local okX = pcall(function()
+					local okX = xpcall(function()
 						VIM:SendKeyEvent(true, Enum.KeyCode.X, false, game)
 						task.wait(0.25)
-					end)
+					end, function() end)
 					pcall(VIM.SendKeyEvent, VIM, false, Enum.KeyCode.X, false, game)
 					local finishEnd = clk() + 3
 					while API.ActivityAllowed() and clk() < finishEnd do
@@ -12642,12 +12713,17 @@ local function Main()
 					or Storage:Get("NeedEctoplasmForGuitar") == true or Storage:Get("NeedDarkFragForGuitar") == true
 			end
 			local function missingSea2(skipCooling)
-				if invCount("Dark Fragment") < 1 and (not skipCooling or not API.ApiTargetCooling("darkbeard")
+				local needDarkFrag = invCount("Dark Fragment") < 1
+				if needDarkFrag and (not skipCooling or not API.ApiTargetCooling("darkbeard")
 					or hasTool("Fist of Darkness")) then return "Dark Fragment" end
 				if invCount("Ectoplasm") < 250 then return "Ectoplasm", routeMaterials.Ectoplasm end
 				for _, item in { "Magma Ore", "Mystic Droplet" } do
 					local row = GodhumanMaterials[item]
 					if invCount(item) < row[1] then return item, row end
+				end
+				if needDarkFrag and Modules.Darkbeard and Modules.Darkbeard.HasAvailableChest
+					and Modules.Darkbeard.HasAvailableChest() then
+					return "Dark Fragment"
 				end
 			end
 			function API.Sea2MaterialsPending()
@@ -12722,7 +12798,20 @@ local function Main()
 					end
 				end
 			end
-			local nextEatAt, nextSnipeAt, eatBusy = 0, 0, false
+			local nextEatAt, nextSnipeAt, eatBusy, activeGuardKey = 0, 0, false, nil
+			local function clearEatGuard()
+				API.EatFruitBusy = nil
+				eatBusy = false
+				if activeGuardKey then
+					local idx = tfind(SS.IgnoreStoreFruits, activeGuardKey)
+					while idx do
+						trem(SS.IgnoreStoreFruits, idx)
+						idx = tfind(SS.IgnoreStoreFruits, activeGuardKey)
+					end
+					activeGuardKey = nil
+				end
+			end
+			onCleanup(clearEatGuard)
 			local function tryEatFruit()
 				local targetKey = normalizeFruitKey(Config.EatFruit)
 				if targetKey == "" or eatBusy or not API.InventoryKnown or clk() < nextEatAt then
@@ -12744,14 +12833,15 @@ local function Main()
 				eatBusy = true
 				nextEatAt = clk() + 15
 				local guardKey = storedKey or (tool and tool:GetAttribute("OriginalName"))
-				if guardKey then
+				activeGuardKey = guardKey
+				if guardKey and not tfind(SS.IgnoreStoreFruits, guardKey) then
 					tins(SS.IgnoreStoreFruits, guardKey)
 				end
-				local ok = pcall(function()
+				local ok = xpcall(function()
 					if not tool and storedKey then
 						SetMain("Eat Fruit | Loading " .. tostring(storedKey))
-						local loaded = pcall(CommF, "LoadFruit", storedKey)
-						if not loaded then
+						local okLoad, resLoad = pcall(CommF, "LoadFruit", storedKey)
+						if not okLoad or not resLoad then
 							pcall(CommF, "LoadItem", storedKey)
 						end
 						local dl = clk() + 4
@@ -12783,15 +12873,8 @@ local function Main()
 						end
 						refreshInv()
 					end
-				end)
-				API.EatFruitBusy = nil
-				if guardKey then
-					local idx = tfind(SS.IgnoreStoreFruits, guardKey)
-					if idx then
-						trem(SS.IgnoreStoreFruits, idx)
-					end
-				end
-				eatBusy = false
+				end, debug.traceback)
+				clearEatGuard()
 				return ok
 			end
 			local function trySnipeFruit()
@@ -12824,6 +12907,9 @@ local function Main()
 								result = tostring(bRes),
 								at = os.time(),
 							}
+							if bOk and bRes ~= false then
+								refreshInv()
+							end
 							return bOk
 						end
 						break
@@ -12831,9 +12917,9 @@ local function Main()
 				end
 				return false
 			end
-			task.spawn(function()
+			EngineTask.spawn(function()
 				while Running() do
-					task.wait(5)
+					EngineTask.wait(5)
 					if
 						not API.Paused
 						and not API.HopInProgress
@@ -14278,7 +14364,7 @@ local function Main()
 	Track(Remotes.CommE.OnClientEvent:Connect(function(event)
 		if type(event) == "string" and sfind(event, "Item", 1, true) and not invRefreshQueued then
 			invRefreshQueued = true
-			task.delay(0.15, function()
+			EngineTask.delay(0.15, function()
 				invRefreshQueued = false
 				if not Running() then
 					return
