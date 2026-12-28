@@ -1847,15 +1847,34 @@ local function Main()
 				if not regions or #regions == 0 then
 					return
 				end
-				if not regions[CombatController.CurrentIndex] then
-					CombatController.CurrentIndex = 1
+				local sum, count = Vector3.zero, 0
+				for _, pt in regions do
+					local pos = typeof(pt) == "CFrame" and pt.Position or (typeof(pt) == "Vector3" and pt)
+					if pos then
+						sum += pos
+						count += 1
+					end
 				end
-				local point = regions[CombatController.CurrentIndex]
-				local targetPos = typeof(point) == "CFrame" and point.Position or point
-				local pose = CFrame.new(targetPos + Vector3.new(0, 35, 0))
-				TweenController.Create(pose)
-				if CaculateDistance(pose) < 35 then
-					CombatController.CurrentIndex = CombatController.CurrentIndex + 1
+				if count == 0 then
+					return
+				end
+				local center = sum / count
+				local anchorPos, bestDist = center, mhug
+				for _, pt in regions do
+					local pos = typeof(pt) == "CFrame" and pt.Position or (typeof(pt) == "Vector3" and pt)
+					if pos then
+						local d = (pos - center).Magnitude
+						if d < bestDist then
+							bestDist = d
+							anchorPos = pos
+						end
+					end
+				end
+				local pose = CFrame.new(anchorPos + Vector3.new(0, 35, 0))
+				if CaculateDistance(pose) > 5 then
+					TweenController.Create(pose)
+				elseif API.ClearMove then
+					API.ClearMove(true)
 				end
 			end
 		end
