@@ -1476,8 +1476,29 @@ local function Main()
 	local X = RS.Modules.Net
 	local w = require(X):RemoteEvent("RegisterAttack", true)
 	local D = require(X):RemoteEvent("RegisterHit", true)
+	local lastSimRadiusAt = -mhug
+	local function ensureSimRadius(force)
+		local now = clk()
+		if not force and now - lastSimRadiusAt < 0.5 then
+			return
+		end
+		lastSimRadiusAt = now
+		pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", mhug)
+	end
 	local function hitModels(targets)
 		if not API.ActivityAllowed() or #targets == 0 then
+			return
+		end
+		local char = LocalPlayer.Character
+		local human = getHum(char)
+		local tool = char and char:FindFirstChildOfClass("Tool")
+		local wt = tool and tool:GetAttribute("WeaponType")
+		if
+			not human
+			or human.Health <= 0
+			or not tool
+			or (wt ~= "Melee" and wt ~= "Sword" and tool.ToolTip ~= "Melee" and tool.ToolTip ~= "Sword")
+		then
 			return
 		end
 		local hitList = {}
@@ -1488,6 +1509,7 @@ local function Main()
 			end
 		end
 		if #hitList > 0 then
+			ensureSimRadius(false)
 			local first = trem(hitList, 1)
 			w:FireServer(0.4)
 			D:FireServer(first[2], hitList)
@@ -1521,14 +1543,14 @@ local function Main()
 		if (root.Position - part.Position).Magnitude > 150 then
 			return false
 		end
-		pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", mhug)
+		ensureSimRadius(false)
 		return pcall(function()
 			w:FireServer(0.4)
 			D:FireServer(part)
 		end)
 	end
 	task.spawn(function()
-		while task.wait(0.01) do
+		while Running() and task.wait(0.08) do
 			if _G.FastAttack == os.time() then
 				pcall(h.Attack, h)
 			end
@@ -1674,7 +1696,7 @@ local function Main()
 		then
 			return
 		end
-		pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", mhug)
+		ensureSimRadius(true)
 		h = pinned and { pinned.Name } or type(h) == "string" and { h } or (h or {})
 		local canTarget = API.CanTargetModel or CanFarmMob
 		for y, L in h do
@@ -2944,9 +2966,6 @@ local function Main()
 			if hold.constraint then
 				hold.constraint:Destroy()
 			end
-			if hold.attachment then
-				hold.attachment:Destroy()
-			end
 			safeDisc(hold.collisionConnection)
 			safeDisc(hold.collisionStep)
 			for part, canCollide in hold.collisions or {} do
@@ -2960,27 +2979,19 @@ local function Main()
 		end
 		function Movement.Hold(context, root, humanoid)
 			local current = context._motionHold
-			if current and current.root == root and current.constraint.Parent then
+			if current and current.root == root and current.constraint and current.constraint.Parent then
 				return
 			end
 			Movement.Release(context)
-			local attachment = Instance.new("Attachment")
-			attachment.Name = "TrashHubMovementAttachment"
-			attachment.Parent = root
-			local constraint = Instance.new("LinearVelocity")
-			constraint.Name = "TrashHubMovementHold"
-			constraint.Attachment0 = attachment
-			constraint.RelativeTo = Enum.ActuatorRelativeTo.World
-			constraint.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
-			constraint.VectorVelocity = Vector3.zero
-			constraint.ForceLimitsEnabled = true
-			constraint.MaxForce = mmax(root.AssemblyMass * workspace.Gravity * 20, 100000)
+			local constraint = root:FindFirstChild("TrashHubHover") or Instance.new("BodyVelocity")
+			constraint.Name = "TrashHubHover"
+			constraint.MaxForce = Vector3.new(0, mhug, 0)
+			constraint.Velocity = Vector3.zero
 			constraint.Parent = root
 			local hold = {
 				root = root,
 				humanoid = humanoid,
 				autoRotate = humanoid.AutoRotate,
-				attachment = attachment,
 				constraint = constraint,
 				collisions = {},
 			}
@@ -2997,7 +3008,7 @@ local function Main()
 				suppressCollision(part)
 			end
 			hold.collisionConnection = Track(root.Parent.DescendantAdded:Connect(suppressCollision))
-			hold.collisionStep = Track(RunService.PreSimulation:Connect(function()
+			hold.collisionStep = Track(RunService.Stepped:Connect(function()
 				for part in hold.collisions do
 					if part.Parent then
 						part.CanCollide = false
@@ -3006,6 +3017,7 @@ local function Main()
 			end))
 			humanoid.AutoRotate = false
 			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
 		end
 		return Movement
 	end)()
@@ -3567,30 +3579,6 @@ local function Main()
 			if not ctx.DisableBackgroundLoop then
 				task.spawn(function()
 					while Running() do
-						if
-							not busy
-							and not API.Paused
-							and (next(cache) == nil or cachePartial or clk() - cacheAt >= 90)
-						then
-							pcall(servers, false, true)
-						end
-						local waited = 0
-						while Running() and waited < 90 do
-							if
-								not busy
-								and not API.Paused
-								and (next(cache) == nil or cachePartial)
-								and clk() - cacheAt >= 5
-							then
-								break
-							end
-							task.wait(1)
-							waited += 1
-						end
-					end
-				end)
-				task.spawn(function()
-					while Running() do
 						if not busy and not API.Paused and isFarmHopAllowed() then
 							if isUnderPKAttack() then
 								API.RequestHop("player combat", true)
@@ -3600,41 +3588,6 @@ local function Main()
 						end
 						task.wait(0.25)
 					end
-				end)
-			end
-			if not ctx.DisablePostHopPing then
-				task.spawn(function()
-					while Running() and API.Phase == "initializing" do
-						task.wait(1)
-					end
-					task.wait(4)
-					local prior = record.pending and record.pending.job == current and record.pending
-						or record.history[current]
-					if not prior then
-						return
-					end
-					if record.pending and record.pending.job == current then
-						record.pending = nil
-						save()
-					end
-					if not HopPolicy.RegionAllowed(prior.region) then
-						return
-					end
-					local samples = {}
-					local statsService = ctx.Stats or Services.Stats
-					for i = 1, 7 do
-						local net = statsService and statsService:FindFirstChild("Network")
-						local item = net and net.ServerStatsItem and net.ServerStatsItem:FindFirstChild("Data Ping")
-						local ping = item and item:GetValue()
-						if type(ping) == "number" and ping > 0 then
-							tins(samples, ping)
-						end
-						task.wait(1)
-					end
-					local ping = HopPolicy.Median(samples)
-					record.history[current] = { at = os.time(), region = prior.region, ping = ping }
-					record.pending = nil
-					save()
 				end)
 			end
 		end
@@ -3823,40 +3776,13 @@ local function Main()
 			if target then
 				for _, partName in { "Head", "HumanoidRootPart" } do
 					local part = target:FindFirstChild(partName)
-					local bv = part and part:FindFirstChild("eltrul")
+					local bv = part and (part:FindFirstChild("eltrul") or part:FindFirstChild("TrashHubHover"))
 					if bv then
 						bv:Destroy()
 					end
 				end
 			end
 		end
-	end
-	local function EnsureAntiFall(char, root)
-		local host = (char and char:FindFirstChild("Head")) or root
-		if not host then
-			return nil
-		end
-		local bv = host:FindFirstChild("eltrul")
-		if bv and not bv:IsA("BodyVelocity") then
-			bv:Destroy()
-			bv = nil
-		end
-		if not bv then
-			bv = Instance.new("BodyVelocity")
-			bv.Name = "eltrul"
-			bv.MaxForce = Vector3.new(0, mhug, 0)
-			bv.Velocity = Vector3.zero
-			bv.Parent = host
-		else
-			bv.MaxForce = Vector3.new(0, mhug, 0)
-			bv.Velocity = Vector3.zero
-		end
-		local alt = host == root and (char and char:FindFirstChild("Head")) or root
-		local stray = alt and alt:FindFirstChild("eltrul")
-		if stray then
-			stray:Destroy()
-		end
-		return bv
 	end
 	local function ClearFarmMove(keepHold)
 		local prevChar = farmCharacter
@@ -3965,10 +3891,9 @@ local function Main()
 			farmMoveEpoch = nil
 			previousRootPosition = nil
 			ElectroMovement.Hold(farmContext, root, human)
-			EnsureAntiFall(char, root)
 			local request = {}
 			portalInFlight = request
-			local ok, point, resp = pcall(GetPortal, cf)
+			local ok, _point, resp = pcall(GetPortal, cf)
 			if ok and typeof(resp) == "Vector3" then
 				task.wait(0.4)
 			end
@@ -4138,28 +4063,6 @@ local function Main()
 				or char:FindFirstChild("HunterCapeBlack") ~= nil
 			)
 	end
-	local function ShouldApplySafetyFloor(rootPos, destPos, currentTask)
-		if not rootPos or rootPos.Y <= -500 or rootPos.Y >= -1.5 then
-			return false
-		end
-		if API.AllowUnderground == true then
-			return false
-		end
-		if destPos and (destPos.Y <= 12 or destPos.Y < -500) then
-			return false
-		end
-		if
-			currentTask == "ColosseumPuzzle"
-			or currentTask == "BartiloQuest"
-			or currentTask == "Saber"
-			or currentTask == "SoulGuitar"
-			or currentTask == "SwordMasteryAndCDK"
-			or currentTask == "EndGameBossAndV4"
-		then
-			return false
-		end
-		return true
-	end
 	Track(Services.RunService.PreSimulation:Connect(function(dt)
 		if not Running() or API.Paused or API.HopInProgress then
 			ClearFarmMove(false)
@@ -4173,16 +4076,9 @@ local function Main()
 			return
 		end
 		ElectroMovement.Hold(farmContext, root, human)
-		EnsureAntiFall(char, root)
 		if NativeTransition() then
 			ClearFarmMove()
 			return
-		end
-		if ShouldApplySafetyFloor(root.Position, farmDestination and farmDestination.Position, API.CurrentTask) then
-			root.CFrame = CFrame.new(root.Position.X, 35, root.Position.Z)
-			root.AssemblyLinearVelocity = Vector3.zero
-			root.AssemblyAngularVelocity = Vector3.zero
-			previousRootPosition = root.Position
 		end
 		if portalInFlight or not farmDestination then
 			local vel = root.AssemblyLinearVelocity
@@ -4205,10 +4101,6 @@ local function Main()
 		if farmDoorSide ~= nil and farmDoorSide ~= Support.InShip(root.Position) then
 			ClearFarmMove()
 			return
-		end
-		local camp = API.Metrics.SelectedCamp
-		if (API.CurrentTask == "LevelFarm" or IsSwordMasteryFarm()) and camp and camp.name then
-			CombatController.Grab(camp.name)
 		end
 		local delta = farmDestination.Position - root.Position
 		local distance = delta.Magnitude
@@ -4588,13 +4480,7 @@ local function Main()
 	end
 	function FarmPose(name, fallback)
 		fallback = typeof(fallback) == "CFrame" and fallback or CFrame.new(fallback)
-		if not round or round.name ~= name then
-			return fallback + Vector3.new(0, 35, 0)
-		end
-		local spread = API.Metrics.Bring and API.Metrics.Bring.name == name and API.Metrics.Bring.spread or 0
-		local radius = Support.DodgeRadius(spread, 28, 24)
-		local x, y, z = Support.FarmMotion(clk() - started, radius, 28)
-		return fallback + Vector3.new(x, y, z)
+		return fallback + Vector3.new(0, 32, 0)
 	end
 	onCleanup(function()
 		ElectroMovement.Release(farmContext)
@@ -4616,7 +4502,7 @@ local function Main()
 			return
 		end
 		lastBring = clk()
-		pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", mhug)
+		ensureSimRadius(false)
 		local leash = round.radius or (API.CurrentTask == "RaidController" and 1000 or (Config.BringDistance or 250))
 		local now = clk()
 		local owned, extras, unowned, failed, gathered, spread = 0, 0, 0, 0, 0, 0
@@ -4678,16 +4564,13 @@ local function Main()
 				r.AssemblyLinearVelocity = Vector3.zero
 				local velocity = r:FindFirstChild("FarmingVelocity") or Instance.new("BodyVelocity")
 				velocity.Name = "FarmingVelocity"
-				velocity.MaxForce = Vector3.new(mhug, mhug, mhug)
+				velocity.MaxForce = Vector3.new(1e9, 1e9, 1e9)
 				velocity.Velocity = Vector3.zero
 				velocity.Parent = r
-				local position = r:FindFirstChild("FarmingPosition") or Instance.new("BodyPosition")
-				position.Name = "FarmingPosition"
-				position.MaxForce = Vector3.new(mhug, mhug, mhug)
-				position.D = 1000
-				position.P = 10000
-				position.Position = center
-				position.Parent = r
+				local oldPos = r:FindFirstChild("FarmingPosition")
+				if oldPos then
+					oldPos:Destroy()
+				end
 				local preSnapDist = (r.Position - center).Magnitude
 				local destination = center
 				r.CFrame = CFrame.new(destination)
@@ -8795,7 +8678,7 @@ local function Main()
 				return false
 			end
 			local epoch, character = API.ActivityEpoch, LocalPlayer.Character
-			local ok, point, res = pcall(GetPortal, goalPos)
+			local ok, _point, res = pcall(GetPortal, goalPos)
 			if
 				ok and typeof(res) == "Vector3"
 				and API.ActivityAllowed() and epoch == API.ActivityEpoch
@@ -9659,155 +9542,6 @@ local function Main()
 			end)
 			return ApiHop
 		end)()
-		Modules.ChestSea2 = (function()
-			local CollectionService = Services.CollectionService
-			local SEA2_ROUTES = {
-				{ "Rose-09", -1852.9, 387.8, -69.5 },
-				{ "Rose-10", -1794.0, 148.2, 361.7 },
-				{ "Rose-11", -1939.4, 240.4, 1750.7 },
-				{ "Rose-12", -1260.4, 10.4, 1319.9 },
-				{ "Rose-13", -884.5, 6.9, 1843.1 },
-				{ "Rose-21", -813.5, 71.7, 1283.3 },
-				{ "Rose-22", -850.7, 71.7, 1032.1 },
-				{ "Rose-23", -1014.4, 71.7, 850.7 },
-				{ "Rose-24", -1070.1, 121.7, 857.3 },
-				{ "Rose-02", -894.1, 185.7, 658.2 },
-				{ "Rose-01", -511.9, 330.6, 588.5 },
-				{ "Rose-04", -387.4, 133.8, 368.9 },
-				{ "Rose-06", -353.5, 71.8, 371.3 },
-				{ "Rose-05", -411.2, 71.8, 371.3 },
-				{ "Rose-07", -413.7, 14.9, 258.2 },
-				{ "Rose-08", -134.7, 71.7, 355.7 },
-				{ "Rose-25", 176.7, 71.7, 853.0 },
-				{ "Rose-03", -302.7, 71.7, 1007.1 },
-				{ "Rose-19", -615.1, 71.7, 1233.3 },
-				{ "Rose-20", -626.4, 71.7, 1246.5 },
-				{ "Rose-18", -607.0, 71.7, 1254.1 },
-				{ "Rose-17", -466.8, 71.7, 1406.1 },
-				{ "Rose-16", -303.9, 71.7, 1433.0 },
-				{ "Rose-15", -168.2, 121.7, 1454.3 },
-				{ "Rose-14", -40.8, 46.7, 2125.6 },
-				{ "Rose-28", 853.5, 71.7, 1459.3 },
-				{ "Rose-26", 840.4, 120.3, 1240.3 },
-				{ "Rose-27", 881.5, 71.7, 1197.3 },
-			}
-			local ChestSea2 = { Routes = SEA2_ROUTES }
-			local function getPos(x)
-				return x:IsA("BasePart") and x.Position or (x:IsA("Model") and x:GetPivot().Position) or nil
-			end
-			local function isAvailable(x)
-				return x
-					and x:IsDescendantOf(workspace)
-					and x:GetAttribute("IsDisabled") ~= true
-					and x:FindFirstChildWhichIsA("TouchTransmitter", true) ~= nil
-			end
-			local function resolveChestAt(pos)
-				local inactive = nil
-				for _, x in CollectionService:GetTagged("_ChestTagged") do
-					local p = x.Parent and getPos(x)
-					if p and (p - pos).Magnitude < 4.5 then
-						if isAvailable(x) then
-							return x
-						end
-						inactive = x
-					end
-				end
-				return inactive
-			end
-			local function beliValue()
-				local data = LocalPlayer:FindFirstChild("Data")
-				local b = data and data:FindFirstChild("Beli")
-				return b and b.Value or 0
-			end
-			function ChestSea2:CollectAt(pos, abortFn)
-				local chest = resolveChestAt(pos)
-				if chest and not isAvailable(chest) then
-					return false, "unavailable"
-				end
-				local before = beliValue()
-				local dest = pos + Vector3.new(0, 2.5, 0)
-				API.AllowUnderground = true
-				local arrived = flyTo(dest, 12, 40, abortFn)
-				API.AllowUnderground = nil
-				if not arrived then
-					return false, "aborted_or_timeout"
-				end
-				local root = currentRoot()
-				if root and (root.Position - dest).Magnitude <= 16 then
-					if API.ClearMove then
-						API.ClearMove(true)
-					end
-					root.CFrame = CFrame.new(dest)
-					root.AssemblyLinearVelocity = Vector3.zero
-				end
-				if not chest and workspace.StreamingEnabled then
-					pcall(LocalPlayer.RequestStreamAroundAsync, LocalPlayer, pos, 2)
-				end
-				local deadline = clk() + 0.8
-				while API.ActivityAllowed() and clk() < deadline do
-					if abortFn and abortFn() then
-						return false, "aborted"
-					end
-					if beliValue() > before or hasTool("Fist of Darkness") then
-						return true, "collected"
-					end
-					chest = resolveChestAt(pos) or chest
-					if isAvailable(chest) then
-						local part = chest:IsA("BasePart") and chest or chest:FindFirstChildWhichIsA("BasePart", true)
-						if part then
-							fireTouch(part)
-						end
-					end
-					task.wait(0.05)
-				end
-				local got = beliValue() > before or hasTool("Fist of Darkness")
-				return got, got and "collected" or "no_receipt"
-			end
-			function ChestSea2:RunLap(opts)
-				opts = opts or {}
-				if SeaIndex ~= 2 then
-					return false, "wrong_sea"
-				end
-				local collected, maxChests = 0, opts.maxChests or #self.Routes
-				local stopOnFist = opts.stopOnFist ~= false
-				local function shouldAbort()
-					return not API.ActivityAllowed()
-						or (stopOnFist and (hasTool("Fist of Darkness") or FindTargetInZone("darkbeard") ~= nil))
-						or (opts.shouldStop and opts.shouldStop())
-						or false
-				end
-				for i = 1, #self.Routes do
-					if shouldAbort() or collected >= maxChests then
-						break
-					end
-					local row = self.Routes[i]
-					local pos = Vector3.new(row[2], row[3], row[4])
-					local existing = resolveChestAt(pos)
-					if not existing or isAvailable(existing) then
-						SetMain(
-							(opts.taskPrefix or "AutoChest Sea 2 | ")
-								.. row[1]
-								.. " ("
-								.. i
-								.. "/"
-								.. #self.Routes
-								.. ")"
-						)
-						if self:CollectAt(pos, shouldAbort) then
-							collected += 1
-						end
-					end
-				end
-				if stopOnFist and hasTool("Fist of Darkness") then
-					return true, "fist_found", collected
-				end
-				if stopOnFist and FindTargetInZone("darkbeard") then
-					return true, "darkbeard_spawned", collected
-				end
-				return false, "lap_complete", collected
-			end
-			return ChestSea2
-		end)()
 		Modules.Saber = (function()
 			local Saber = {}
 			local JUNGLE_CENTER = Vector3.new(-1600, 35, 10)
@@ -10065,7 +9799,6 @@ local function Main()
 			return Darkbeard
 		end)()
 		Modules.Sea3BossesAndWeapons = (function()
-			local ReplicatedStorage = RS
 			local RunService = Services.RunService
 			local M = {}
 			local CASTLE_CENTER = Vector3.new(-5045, 315, -3060)
@@ -10075,7 +9808,6 @@ local function Main()
 			local WATERFALL_SEALED_POS = Vector3.new(5218, 8, 1106)
 			local LONGMA_POS = Vector3.new(-10157, 337, -9446)
 			local CAKE_APPROACH_POS = Vector3.new(-2149.643, 155, -12380)
-			local INDRA_NAMES = { "rip_indra True Form", "rip_indra", "Rip Indra" }
 			local GODHUMAN_TARGET_MASTERY = 350
 			local function godhumanMastery()
 				return getItemMastery("Godhuman")
@@ -11486,7 +11218,6 @@ local function Main()
 		end)()
 		Modules.CursedDualKatana = (function()
 			local ReplicatedStorage = RS
-			local VIM = Services.VirtualInputManager
 			local CDK = {}
 			local torchEnabledTime, doneCdkTick, nextProgressAt, nextHopAt = 0, 0, 0, 0
 			local cachedProgress, doorOpened = nil, false
@@ -14155,9 +13886,16 @@ local function Main()
 				end
 			end)
 			task.spawn(function()
+				local lastStatus, lastWriteAt = nil, -mhug
 				while Running() do
 					local snap = buildStatusSnapshot()
-					pcall(API.ExportStatusSnapshot, snap)
+					local now = clk()
+					local statusText = tostring(API.Status or "") .. "|" .. tostring(API.SubTask or "")
+					if statusText ~= lastStatus or now - lastWriteAt >= 30 then
+						lastStatus = statusText
+						lastWriteAt = now
+						pcall(API.ExportStatusSnapshot, snap)
+					end
 					if statusUI then
 						pcall(statusUI.Update, snap)
 					end
@@ -14303,7 +14041,7 @@ local function Main()
 	end))
 	task.spawn(function()
 		local nextPlayerData = 0
-		while Running() and task.wait() do
+		while Running() and task.wait(0.15) do
 			local char = LocalPlayer.Character
 			local human = getHum(char)
 			if human and human.Sit then
