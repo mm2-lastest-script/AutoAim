@@ -363,9 +363,14 @@ function API.BeginActivity(name)
 	if API.CurrentTask ~= name then
 		API.CurrentTask = name
 		API.SubTask = "n/a"
-		if SS and name ~= "SwordMasteryAndCDK" then
-			SS.ForceSword = nil
+		if name ~= "SwordMasteryAndCDK" then
+			if SS then
+				SS.ForceSword = nil
+			end
+			API.SwordMasteryMode = nil
 		end
+		API.AllowUnderground = nil
+		API.TushitaTorchActive = nil
 		API.InvalidateActivity("activity changed")
 	end
 	API.BindActivity()
@@ -2857,9 +2862,36 @@ local function Main()
 			tins(SS.IgnoreStoreFruits, k.Name)
 		end
 		local ok, err = xpcall(function()
-			CommF("LoadFruit", k.Name)
-			task.wait()
-			FH.LocalPlayerController.Methods.EquipTool:Call(FruitIdToName(k.Name))
+			local toolName = FruitIdToName(k.Name)
+			local function hasFruitTool()
+				for _, box in { LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character } do
+					if box then
+						if toolName ~= "" and box:FindFirstChild(toolName) then
+							return true
+						end
+						for _, item in box:GetChildren() do
+							if item:IsA("Tool") and item:GetAttribute("OriginalName") == k.Name then
+								return true
+							end
+						end
+					end
+				end
+				return false
+			end
+			if not hasFruitTool() then
+				local okLoad, resLoad = pcall(CommF, "LoadFruit", k.Name)
+				if not okLoad or resLoad == false then
+					return
+				end
+				local dl = clk() + 2.5
+				while API.ActivityAllowed() and not hasFruitTool() and clk() < dl do
+					task.wait(0.1)
+				end
+			end
+			if not API.ActivityAllowed() or not hasFruitTool() then
+				return
+			end
+			FH.LocalPlayerController.Methods.EquipTool:Call(toolName)
 			CommF("TalkTrevor", "1")
 			CommF("TalkTrevor", "2")
 			CommF("TalkTrevor", "3")
@@ -5465,7 +5497,8 @@ local function Main()
 		end
 		SetMain("Sea 3 unlock | rip_indra")
 		CommF("ZQuestProgress", "Begin")
-		local deadline = clk() + 150
+		local beginAt, seenIndra = clk(), false
+		local deadline = beginAt + 150
 		while API.ActivityAllowed() and clk() < deadline do
 			local state = CommF("ZQuestProgress", "Check")
 			if state == 1 or state == 2 then
@@ -5473,7 +5506,10 @@ local function Main()
 				return
 			end
 			if SS.Enemies.rip_indra then
+				seenIndra = true
 				CombatController.Attack("rip_indra")
+			elseif not seenIndra and clk() - beginAt >= 20 then
+				break
 			else
 				task.wait(1)
 			end
@@ -6969,6 +7005,8 @@ local function Main()
 		alternateCamp = nil
 		API.AllowUnderground = nil
 		API.InCdkDimension = nil
+		API.TushitaTorchActive = nil
+		API.SwordMasteryMode = nil
 		local keepHold = reason ~= "stop"
 			and reason ~= "cleanup"
 			and reason ~= "pause"
@@ -9496,20 +9534,38 @@ local function Main()
 			return "unknown"
 		end
 		API.VerifyTargetZone = VerifyTargetZone
+		local huntBackoff = {}
 		function API.ApiTargetCooling(target)
-			return Modules.ApiHop:IsCoolingDown(target) and FindTargetInZone(target) == nil
+			return (Modules.ApiHop:IsCoolingDown(target) or clk() < (huntBackoff[target] or 0))
+				and FindTargetInZone(target) == nil
 		end
 		function API.HuntApiTarget(target)
+			local function fail(why)
+				huntBackoff[target] = clk() + 12
+				if API.LockedTask and API.LockedTask == API.CurrentTask then
+					API.LockedTask = nil
+				end
+				return false, why
+			end
 			if not API.ActivityAllowed() or KeyMustStay() or API.InCdkDimension
-				or ShouldYieldForEvent and ShouldYieldForEvent(API.CurrentTask) then return false, "cancelled" end
+				or ShouldYieldForEvent and ShouldYieldForEvent(API.CurrentTask) then
+				return fail("cancelled")
+			end
 			if API.ApiTargetCooling(target) then return false, "cooldown" end
 			local state, entity = VerifyTargetZone(target)
 			if state == "present" then
+				huntBackoff[target] = nil
 				Modules.ApiHop:ClearCooldown(target)
 				return false, "present", entity
 			end
-			if not API.ActivityAllowed() or not PrepareApiTarget(target) then return false, "preposition_unconfirmed" end
-			return Modules.ApiHop:HopTarget(target)
+			if not API.ActivityAllowed() or not PrepareApiTarget(target) then
+				return fail("preposition_unconfirmed")
+			end
+			local hopped, why = Modules.ApiHop:HopTarget(target)
+			if not hopped then
+				return fail(why or "api_failed")
+			end
+			return hopped, why
 		end
 		Modules.ApiHop = (function()
 			local HttpService = Services.HttpService
@@ -10996,9 +11052,10 @@ local function Main()
 						return nil
 					end
 					updateMissingHakiCost()
+					refreshRecipes(false)
 					for _, row in HAKI_COLORS do
 						if not ownedColors[row.ItemId] then
-							if invCount(row.Berry) >= row.Amount and (hasRecipe(row) or recipesMap == nil) then
+							if invCount(row.Berry) >= row.Amount and hasRecipe(row) then
 								nextAction = { kind = "craft", row = row }
 								return nextAction
 							end
