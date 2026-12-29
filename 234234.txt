@@ -6733,7 +6733,17 @@ local function Main()
 				and API.Modules
 				and API.Modules.Darkbeard
 				and not API.Modules.Darkbeard.HasDarkFragment()
-				and (Config.WaitSea2DarkFragment or CanFarmMob(SS.Enemies.Darkbeard) or hasTool("Fist of Darkness"))
+				and (
+					hasTool("Fist of Darkness")
+					or CanFarmMob(SS.Enemies.Darkbeard)
+					or (
+						Config.WaitSea2DarkFragment
+						and (
+							not (API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard"))
+							or (API.Modules.Darkbeard.HasAvailableChest and API.Modules.Darkbeard.HasAvailableChest())
+						)
+					)
+				)
 			then
 				return "Darkbeard"
 			end
@@ -6795,7 +6805,7 @@ local function Main()
 				return
 			end
 			local dbMod = API.Modules and API.Modules.Darkbeard
-			if API.ApiTargetCooling and API.ApiTargetCooling("darkbeard") then
+			if API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard") then
 				if
 					not (
 						Config.WaitSea2DarkFragment
@@ -6815,7 +6825,6 @@ local function Main()
 			return
 		end
 		if name == "TrevorFruit" then
-			if API.ApiTargetCooling and API.ApiTargetCooling("fruits") then return nil end
 			if clk() < nextBossHopTry or FH.CollectDrops.Methods.Refresh:Call() then
 				return
 			end
@@ -6842,13 +6851,16 @@ local function Main()
 			return API.Modules.Darkbeard.RunHunt()
 		end
 		if name == "TrevorFruit" then
-			SetMain("Sea 3 unlock | Finding Trevor fruit")
-			if API.HuntApiTarget then
-				local _, why, fruit = API.HuntApiTarget("fruits")
-				if why == "present" and fruit then
-					FH.CollectDrops:Set("CurrentProgressLevel", fruit)
-					FH.CollectDrops.Methods.Start:Call()
-				end
+			local fruit = API.FindTargetInZone and API.FindTargetInZone("fruits")
+			if fruit then
+				FH.CollectDrops:Set("CurrentProgressLevel", fruit)
+				FH.CollectDrops.Methods.Start:Call()
+				return
+			end
+			SetMain("Sea 3 unlock | Hopping for Trevor 1M+ fruit")
+			API.EndActivity()
+			if not API.RequestHop("boss key", true) then
+				nextBossHopTry = clk() + 10
 			end
 			return
 		end
@@ -9515,7 +9527,11 @@ local function Main()
 				pos = node:GetPivot().Position
 			end
 			if SeaIndex == 3 then trySea3Portal(pos) end
-			return flyTo(pos, 40, 95) and setSpawnNear(pos, entry.spawn) ~= nil
+			if not flyTo(pos, 40, 95) then
+				return false
+			end
+			pcall(setSpawnNear, pos, entry.spawn)
+			return true
 		end
 		API.PrepareApiTarget = PrepareApiTarget
 		local function zoneGeometry(target, center)
@@ -9535,12 +9551,16 @@ local function Main()
 			end
 			return false
 		end
+		local verifiedAbsentJob = {}
 		local function VerifyTargetZone(target)
 			local entry = ZONE_VERIFY[target]
 			if not entry or entry.sea ~= 0 and entry.sea ~= SeaIndex then return "unknown" end
 			local live = FindTargetInZone(target)
 			if live then return "present", live end
 			if target == "fruits" or target == "hakilegend" or target == "berries" then return "unknown" end
+			if verifiedAbsentJob[target] == game.JobId then
+				return "absent"
+			end
 			local epoch, character = API.ActivityEpoch, LocalPlayer.Character
 			if not zonePosition(entry) then return "unknown" end
 			if entry.mirror then
@@ -9561,8 +9581,14 @@ local function Main()
 				live = FindTargetInZone(target)
 				if live then return "present", live end
 				if clk() - settled >= 1.5 then
-					if target == "fullmoon" and Lighting:FindFirstChildOfClass("Sky") then return "absent" end
-					if target ~= "elite" and zoneGeometry(target, center) then return "absent" end
+					if target == "fullmoon" and Lighting:FindFirstChildOfClass("Sky") then
+						verifiedAbsentJob[target] = game.JobId
+						return "absent"
+					end
+					if target ~= "elite" and zoneGeometry(target, center) then
+						verifiedAbsentJob[target] = game.JobId
+						return "absent"
+					end
 				end
 				EngineTask.wait(0.15)
 			until clk() >= deadline
@@ -9570,14 +9596,19 @@ local function Main()
 		end
 		API.VerifyTargetZone = VerifyTargetZone
 		local huntBackoff = {}
+		function API.ApiTargetHardCooling(target)
+			return Modules.ApiHop:IsCoolingDown(target) and FindTargetInZone(target) == nil
+		end
 		function API.ApiTargetCooling(target)
 			return (Modules.ApiHop:IsCoolingDown(target) or clk() < (huntBackoff[target] or 0))
 				and FindTargetInZone(target) == nil
 		end
 		function API.HuntApiTarget(target)
 			local function fail(why)
-				huntBackoff[target] = clk() + 12
-				if API.LockedTask and API.LockedTask == API.CurrentTask then
+				if why ~= "cooldown" then
+					huntBackoff[target] = clk() + 3
+				end
+				if (target ~= "darkbeard" or why == "cooldown") and API.LockedTask and API.LockedTask == API.CurrentTask then
 					API.LockedTask = nil
 				end
 				return false, why
@@ -10042,7 +10073,7 @@ local function Main()
 					end
 					for id in visited do tins(exclusions, id) end
 					local origin, emptyRetries = game.JobId, 0
-					for attempt = 1, 8 do
+					for attempt = 1, 16 do
 						if not allowed(epoch, character) then return false, "cancelled" end
 						local row, why, retry, failedId
 						repeat
@@ -10446,7 +10477,7 @@ local function Main()
 						not API.ActivityAllowed()
 						or hasTool("Fist of Darkness")
 						or FindTargetInZone("darkbeard") ~= nil
-						or not API.ApiTargetCooling("darkbeard")
+						or not (API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard"))
 					then
 						break
 					end
@@ -10472,6 +10503,7 @@ local function Main()
 						end
 					end
 				end
+				nextChestScanAt = 0
 				return hasTool("Fist of Darkness") or picked > 0
 			end
 			function Darkbeard.HasDarkFragment()
@@ -10513,8 +10545,13 @@ local function Main()
 					CombatController.Attack("Awakened Ice Admiral")
 					return
 				end
-				if API.ApiTargetCooling and API.ApiTargetCooling("darkbeard") then
+				if API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard") then
 					collectFistChests()
+					return
+				end
+				if API.ApiTargetCooling and API.ApiTargetCooling("darkbeard") then
+					SetMain("Darkbeard | Retrying TrashHub API")
+					task.wait(0.5)
 					return
 				end
 				if Config.Hop and (Config.Hop.Enable == false or Config.Hop.FindDarkbeard == false) then
@@ -13105,7 +13142,7 @@ local function Main()
 					and (
 						hasTool("Fist of Darkness")
 						or (FindTargetInZone and FindTargetInZone("darkbeard"))
-						or (hopDb and (not skipCooling or not API.ApiTargetCooling("darkbeard")))
+						or (hopDb and (not skipCooling or not (API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard"))))
 					)
 				then
 					return "Dark Fragment"
