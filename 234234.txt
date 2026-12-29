@@ -514,7 +514,13 @@ repeat
 		and clk() >= nextTeamTry
 	then
 		nextTeamTry = clk() + 2.5
-		pcall(Invoke, bootComm, "SetTeam", Config.Team)
+		local okTeam, teamRes = pcall(Invoke, bootComm, "SetTeam2", Config.Team)
+		if
+			(not okTeam or teamRes ~= 0)
+			and (not player.Team or player.Team.Name ~= Config.Team or not player.Character)
+		then
+			pcall(Invoke, bootComm, "SetTeam", Config.Team)
+		end
 	end
 	task.wait(0.2)
 until player.Team
@@ -6392,7 +6398,7 @@ local function Main()
 						ch = LocalPlayer.Character
 						stillHeld = (tool.Parent == bp or tool.Parent == ch)
 					end
-					local full = (response == 1) and stillHeld
+					local full = (type(response) == "number") and stillHeld
 					local unstorable = full
 					if not unstorable and stillHeld and type(response) == "string" then
 						local lower = slower(response)
@@ -7697,7 +7703,7 @@ local function Main()
 	do
 		local raid = FH.RaidController
 		local lastTimer, startingAt, startingEpoch, retryAt, cancelEpoch = -mhug, nil, nil, 0, 0
-		local localRetried, chipRetried = false, false
+		local localRetried = false
 		local auraSeen, auraIsland, auraCharacter, nextTop3At = {}, nil, nil, 0
 		local function clearAura()
 			tclear(auraSeen)
@@ -7834,7 +7840,6 @@ local function Main()
 			startingEpoch = nil
 			state.exiting = false
 			localRetried = false
-			chipRetried = false
 			state.status = reason
 			state.phase = reason == "active" and "active" or "idle"
 			retryAt = clk() + (delay or 0)
@@ -8390,18 +8395,44 @@ local function Main()
 				if model then
 					local summon = model:FindFirstChild("RaidSummon2")
 					local button = summon and summon:FindFirstChild("Button")
-					return (button and button:GetPivot()) or model:GetPivot()
+					if button then
+						return button:GetPivot()
+					end
 				end
 			end
-			local worldOrigin = workspace:FindFirstChild("_WorldOrigin")
-			local locs = worldOrigin and worldOrigin:FindFirstChild("Locations")
-			local loc = locs and locs:FindFirstChild(SeaIndex == 2 and "Hot and Cold" or "Castle on the Sea")
-			if loc and loc:IsA("BasePart") then
-				return loc.CFrame
+			if SeaIndex == 2 then
+				-- Verified live on placeVersion 103: CircleIsland.RaidSummon2.Button.Main
+				return CFrame.new(-6528.17431640625, 306.505615234375, -4670.69970703125)
 			end
 			if SeaIndex == 3 then
 				return CFrame.new(-5008.51, 413.85, -2817.10)
 			end
+			local worldOrigin = workspace:FindFirstChild("_WorldOrigin")
+			local locs = worldOrigin and worldOrigin:FindFirstChild("Locations")
+			local loc = locs
+				and (
+					SeaIndex == 2 and (locs:FindFirstChild("Hot  and Cold") or locs:FindFirstChild("Hot and Cold"))
+					or locs:FindFirstChild("Castle on the Sea")
+				)
+			if loc and loc:IsA("BasePart") then
+				return loc.CFrame
+			end
+		end
+		local function scientistCFrame()
+			local npcs = workspace:FindFirstChild("NPCs")
+			local npc = (npcs and npcs:FindFirstChild("Mysterious Scientist"))
+				or (SS.NPCs and SS.NPCs["Mysterious Scientist"])
+			if npc and npc.Parent then
+				local ok, cf = pcall(npc.GetPivot, npc)
+				if ok and cf then
+					return cf
+				end
+			end
+			local summonPart = state.RemoteSummonPart
+			if summonPart and summonPart:IsDescendantOf(workspace) then
+				return summonPart.CFrame
+			end
+			return raidApproachCFrame()
 		end
 		raid:RegisterMethod("Start", function(info)
 			if type(info) == "table" and info.fragmentBoss then
@@ -8668,6 +8699,13 @@ local function Main()
 						clearStart("waiting for chip or raidable fruit", 10)
 						return
 					end
+					local sciTarget = scientistCFrame()
+					if sciTarget and CaculateDistance(sciTarget.Position) > 35 then
+						state.status = "approaching Mysterious Scientist"
+						SetMain("Auto Raid - Approaching Scientist")
+						TweenController.Create(sciTarget + Vector3.new(0, 6, 0))
+						return
+					end
 					state.status = "buying chip"
 					SetMain("Auto Raid - Buying Chip - " .. raid:Get("CurrentChip"))
 					if reservedFruit and reservedFruit ~= fruit.Name then
@@ -8677,26 +8715,50 @@ local function Main()
 					if not tfind(SS.IgnoreStoreFruits, reservedFruit) then
 						tins(SS.IgnoreStoreFruits, reservedFruit)
 					end
-					local function hasLoadedFruit()
+					local chipName = raid:Get("CurrentChip")
+					local chipCurrency = (chipName == "Phoenix" or chipName == "Dough") and "Fragments" or "Beli"
+					local function isRaidFruitTool(item)
+						if not item or not item:IsA("Tool") then
+							return false
+						end
+						local handle = item:FindFirstChild("Handle")
+						return handle ~= nil and handle:FindFirstChild("Eat") ~= nil
+					end
+					local function findLoadedFruit()
+						local bp = LocalPlayer:FindFirstChild("Backpack")
+						local ch = LocalPlayer.Character
+						if
+							fruit.FromHand
+							and fruit.Tool
+							and (fruit.Tool.Parent == bp or fruit.Tool.Parent == ch)
+							and isRaidFruitTool(fruit.Tool)
+						then
+							return fruit.Tool
+						end
 						local toolName = FruitIdToName(fruit.Name)
-						for _, box in { LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character } do
+						for _, box in { bp, ch } do
 							if box then
-								if toolName ~= "" and box:FindFirstChild(toolName) then
-									return true
+								if toolName ~= "" then
+									local direct = box:FindFirstChild(toolName)
+									if isRaidFruitTool(direct) then
+										return direct
+									end
 								end
 								for _, item in box:GetChildren() do
-									if item:IsA("Tool") and item:GetAttribute("OriginalName") == fruit.Name then
-										return true
+									if isRaidFruitTool(item) and item:GetAttribute("OriginalName") == fruit.Name then
+										return item
 									end
 								end
 							end
 						end
-						return false
+						return nil
 					end
 					local okChip, chipRes = false, nil
-					if not fruit.FromHand and not hasLoadedFruit() then
-						okChip, chipRes = pcall(CommF, "RaidsNpc", "Select", raid:Get("CurrentChip"))
-						waitFor(CheckSpecialMicrochip, 1.5)
+					if not fruit.FromHand and not findLoadedFruit() then
+						okChip, chipRes = pcall(CommF, "RaidsNpc", "Select", chipName, chipCurrency, nil)
+						if okChip and chipRes == 1 then
+							waitFor(CheckSpecialMicrochip, 1.5)
+						end
 					end
 					if not CheckSpecialMicrochip() then
 						if fruit.FromHand then
@@ -8704,14 +8766,16 @@ local function Main()
 								pcall(human.UnequipTools, human)
 								task.wait(0.1)
 							end
-						elseif not hasLoadedFruit() then
+						elseif not findLoadedFruit() then
 							local okLoad, resLoad = pcall(CommF, "LoadFruit", fruit.Name)
 							if not okLoad or resLoad == false then
 								releaseRaidFruit()
 								clearStart("LoadFruit rejected", 30)
 								return
 							end
-							if not waitFor(hasLoadedFruit, 2.5) then
+							if not waitFor(function()
+								return findLoadedFruit() ~= nil
+							end, 2.5) then
 								releaseRaidFruit()
 								clearStart("fruit did not replicate", 30)
 								return
@@ -8722,44 +8786,30 @@ local function Main()
 							clearStart("cancelled")
 							return
 						end
-						okChip, chipRes = pcall(CommF, "RaidsNpc", "Select", raid:Get("CurrentChip"))
-						waitFor(CheckSpecialMicrochip, 2)
+						local fruitTool = findLoadedFruit()
+						if fruitTool then
+							okChip, chipRes = pcall(CommF, "RaidsNpc", "Select", chipName, "Fruit", fruitTool)
+							if okChip and chipRes == 1 then
+								waitFor(CheckSpecialMicrochip, 2)
+							end
+						else
+							okChip, chipRes = false, "missing qualifying fruit tool"
+						end
 					end
 					local received = CheckSpecialMicrochip()
 					if not received then
+						releaseRaidFruit()
 						if not allowed() then
-							releaseRaidFruit()
 							clearStart("cancelled")
 							return
 						end
-						if not chipRetried and hasLoadedFruit() then
-							chipRetried = true
-							state.status = "retrying chip purchase"
-							if API.ClearMove then
-								API.ClearMove(true)
-							end
-							nextInventoryRefresh = 0
-							pcall(RefreshInventory)
-							local late = waitFor(CheckSpecialMicrochip, 1.5)
-							if not allowed() then
-								releaseRaidFruit()
-								clearStart("cancelled")
-								return
-							end
-							if not late and not CheckSpecialMicrochip() then
-								return
-							end
-						else
-							releaseRaidFruit()
-							clearStart(
-								"chip purchase unconfirmed: " .. tostring(okChip and chipRes or "rpc error"),
-								60
-							)
-							return
-						end
+						local backoff = (okChip and chipRes == 0) and 30 or 15
+						local reason = okChip and (chipRes == nil and "nil" or tostring(chipRes))
+							or ("rpc error: " .. tostring(chipRes))
+						clearStart("chip purchase rejected: " .. reason, backoff)
+						return
 					else
 						releaseRaidFruit()
-						chipRetried = false
 						if not fruit.FromHand then
 							if SS.UnstorableFruits then
 								SS.UnstorableFruits[fruit.Name] = nil
@@ -8779,11 +8829,6 @@ local function Main()
 					stowChip()
 					clearStart("chip disappeared", 10)
 					return
-				end
-				if API.ClearMove then
-					API.ClearMove(true)
-				elseif TweenController and TweenController.Create then
-					TweenController.Create(root.CFrame)
 				end
 				if
 					state.finished
@@ -8813,10 +8858,15 @@ local function Main()
 					invalidateRaidSummon()
 					return
 				end
-				if CaculateDistance(summonPart.Position) > 90 then
+				if CaculateDistance(summonPart.Position) > 35 then
 					SetMain("Auto Raid - Approaching Summon Button")
 					TweenController.Create(summonPart.CFrame + Vector3.new(0, 8, 0))
 					return
+				end
+				if API.ClearMove then
+					API.ClearMove(true)
+				elseif TweenController and TweenController.Create then
+					TweenController.Create(root.CFrame)
 				end
 				state.lastEvent = nil
 				state.fragmentsBaseline = fragments and fragments.Value or 0
@@ -14507,6 +14557,7 @@ local function Main()
 			API.LockedTask = "RaidController"
 			CurrentTask = "RaidController"
 			API.BeginActivity(CurrentTask)
+			API.Phase = "running"
 			FH.RaidController.Methods.Start:Call(true)
 			return
 		end
@@ -14682,7 +14733,7 @@ local function Main()
 				end
 				RefreshTasksData()
 			end, debug.traceback)
-			if not ok and Running() then
+			if not ok and Running() and not isExpectedCancel(issue) then
 				local message = tostring(issue)
 				if API.LastLoopError ~= message then
 					warn("[TrashHub loop] " .. message)
