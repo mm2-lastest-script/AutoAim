@@ -6728,27 +6728,12 @@ local function Main()
 					return "Tide Keeper"
 				end
 			end
-			if
-				level >= 1500
+			local needDarkFrag = level >= 1500
 				and API.Modules
 				and API.Modules.Darkbeard
 				and not API.Modules.Darkbeard.HasDarkFragment()
-				and (
-					hasTool("Fist of Darkness")
-					or CanFarmMob(SS.Enemies.Darkbeard)
-					or (
-						Config.WaitSea2DarkFragment
-						and (
-							not (API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard"))
-							or (API.Modules.Darkbeard.HasAvailableChest and API.Modules.Darkbeard.HasAvailableChest())
-						)
-					)
-				)
-			then
+			if needDarkFrag and (hasTool("Fist of Darkness") or CanFarmMob(SS.Enemies.Darkbeard)) then
 				return "Darkbeard"
-			end
-			if level >= 1500 and unlocks.death and unlocks.sharkman and API.NeedsDonSwan then
-				return "Don Swan"
 			end
 			if
 				level >= 1500
@@ -6761,6 +6746,19 @@ local function Main()
 				and not FH.Trevor.Methods.GetFruit:Call()
 			then
 				return "TrevorFruit"
+			end
+			if level >= 1500 and unlocks.death and unlocks.sharkman and API.NeedsDonSwan then
+				return "Don Swan"
+			end
+			if
+				needDarkFrag
+				and Config.WaitSea2DarkFragment
+				and (
+					not (API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard"))
+					or (API.Modules.Darkbeard.HasAvailableChest and API.Modules.Darkbeard.HasAvailableChest())
+				)
+			then
+				return "Darkbeard"
 			end
 		elseif SeaIndex == 3 then
 			if API.CurrentTask == "EliteHunterController" then
