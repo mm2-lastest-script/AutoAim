@@ -8339,6 +8339,8 @@ local function Main()
 				local ok, valid = pcall(function()
 					return detector:IsA("ClickDetector")
 						and part:IsA("BasePart")
+						and detector:IsDescendantOf(workspace)
+						and part:IsDescendantOf(workspace)
 						and (detector.Parent == nil or detector.Parent == part)
 				end)
 				if ok and valid then
@@ -8349,19 +8351,23 @@ local function Main()
 			invalidateRaidSummon()
 			local name = ({ [2] = "CircleIsland", [3] = "Boat Castle" })[SeaIndex]
 			local map = workspace:FindFirstChild("Map")
-			local stash = RS:FindFirstChild("MapStash")
 			for _, model in
 				{
 					map and map:FindFirstChild(name) or false,
 					SS.Map and SS.Map[name] or false,
-					stash and stash:FindFirstChild(name) or false,
 				}
 			do
 				local summon = model and model:FindFirstChild("RaidSummon2")
 				local button = summon and summon:FindFirstChild("Button")
 				local main = button and button:FindFirstChild("Main")
 				local found = main and main:FindFirstChild("ClickDetector")
-				if found and found:IsA("ClickDetector") and main:IsA("BasePart") then
+				if
+					found
+					and found:IsA("ClickDetector")
+					and main:IsA("BasePart")
+					and found:IsDescendantOf(workspace)
+					and main:IsDescendantOf(workspace)
+				then
 					state.RemoteSummonDetector = found
 					state.RemoteSummonPart = main
 					state.RemoteSummonVerified = true
@@ -8370,6 +8376,32 @@ local function Main()
 				end
 			end
 			state.RemoteSummon = { source = "streaming" }
+		end
+		local function raidApproachCFrame()
+			local name = ({ [2] = "CircleIsland", [3] = "Boat Castle" })[SeaIndex]
+			local map = workspace:FindFirstChild("Map")
+			local stash = RS:FindFirstChild("MapStash")
+			for _, model in
+				{
+					map and map:FindFirstChild(name) or false,
+					stash and stash:FindFirstChild(name) or false,
+				}
+			do
+				if model then
+					local summon = model:FindFirstChild("RaidSummon2")
+					local button = summon and summon:FindFirstChild("Button")
+					return (button and button:GetPivot()) or model:GetPivot()
+				end
+			end
+			local worldOrigin = workspace:FindFirstChild("_WorldOrigin")
+			local locs = worldOrigin and worldOrigin:FindFirstChild("Locations")
+			local loc = locs and locs:FindFirstChild(SeaIndex == 2 and "Hot and Cold" or "Castle on the Sea")
+			if loc and loc:IsA("BasePart") then
+				return loc.CFrame
+			end
+			if SeaIndex == 3 then
+				return CFrame.new(-5008.51, 413.85, -2817.10)
+			end
 		end
 		raid:RegisterMethod("Start", function(info)
 			if type(info) == "table" and info.fragmentBoss then
@@ -8616,16 +8648,14 @@ local function Main()
 					return
 				end
 				local detector = resolveRaidSummon(root)
-				local map = workspace:FindFirstChild("Map")
-				local model = map and map:FindFirstChild(({ [2] = "CircleIsland", [3] = "Boat Castle" })[SeaIndex])
 				if not detector then
 					stowChip()
-					state.RemoteSummon.distance = model and CaculateDistance(model:GetModelCFrame()) or nil
+					local dest = raidApproachCFrame()
+					state.RemoteSummon.distance = dest and CaculateDistance(dest) or nil
 					state.status = "approaching raid island for streaming"
-					if model then
-						TweenController.Create(model:GetModelCFrame() + Vector3.new(0, 100, 0))
-					elseif SeaIndex == 3 then
-						TweenController.Create(CFrame.new(Vector3.new(-5008.51, 413.85, -2817.10)))
+					SetMain("Auto Raid - Approaching Raid Lab")
+					if dest then
+						TweenController.Create(dest + Vector3.new(0, 60, 0))
 					end
 					return
 				end
@@ -8663,31 +8693,39 @@ local function Main()
 						end
 						return false
 					end
-					if fruit.FromHand then
-						if fruit.Tool and fruit.Tool.Parent == character and human and human.Parent then
-							pcall(human.UnequipTools, human)
-							task.wait(0.1)
+					local okChip, chipRes = false, nil
+					if not fruit.FromHand and not hasLoadedFruit() then
+						okChip, chipRes = pcall(CommF, "RaidsNpc", "Select", raid:Get("CurrentChip"))
+						waitFor(CheckSpecialMicrochip, 1.5)
+					end
+					if not CheckSpecialMicrochip() then
+						if fruit.FromHand then
+							if fruit.Tool and fruit.Tool.Parent == character and human and human.Parent then
+								pcall(human.UnequipTools, human)
+								task.wait(0.1)
+							end
+						elseif not hasLoadedFruit() then
+							local okLoad, resLoad = pcall(CommF, "LoadFruit", fruit.Name)
+							if not okLoad or resLoad == false then
+								releaseRaidFruit()
+								clearStart("LoadFruit rejected", 30)
+								return
+							end
+							if not waitFor(hasLoadedFruit, 2.5) then
+								releaseRaidFruit()
+								clearStart("fruit did not replicate", 30)
+								return
+							end
 						end
-					elseif not hasLoadedFruit() then
-						local okLoad, resLoad = pcall(CommF, "LoadFruit", fruit.Name)
-						if not okLoad or resLoad == false then
+						if not allowed() then
 							releaseRaidFruit()
-							clearStart("LoadFruit rejected", 30)
+							clearStart("cancelled")
 							return
 						end
-						if not waitFor(hasLoadedFruit, 2.5) then
-							releaseRaidFruit()
-							clearStart("fruit did not replicate", 30)
-							return
-						end
+						okChip, chipRes = pcall(CommF, "RaidsNpc", "Select", raid:Get("CurrentChip"))
+						waitFor(CheckSpecialMicrochip, 2)
 					end
-					if not allowed() then
-						releaseRaidFruit()
-						clearStart("cancelled")
-						return
-					end
-					local okChip, chipRes = pcall(CommF, "RaidsNpc", "Select", raid:Get("CurrentChip"))
-					local received = waitFor(CheckSpecialMicrochip, 2)
+					local received = CheckSpecialMicrochip()
 					if not received then
 						if not allowed() then
 							releaseRaidFruit()
@@ -8767,6 +8805,17 @@ local function Main()
 				if not allowed() or not CheckSpecialMicrochip() then
 					stowChip()
 					clearStart("cancelled or chip disappeared")
+					return
+				end
+				local summonPart = state.RemoteSummonPart
+				if not summonPart or not summonPart:IsDescendantOf(workspace) then
+					stowChip()
+					invalidateRaidSummon()
+					return
+				end
+				if CaculateDistance(summonPart.Position) > 90 then
+					SetMain("Auto Raid - Approaching Summon Button")
+					TweenController.Create(summonPart.CFrame + Vector3.new(0, 8, 0))
 					return
 				end
 				state.lastEvent = nil
@@ -8906,6 +8955,8 @@ local function Main()
 	local results = Storage:Get(ledgerKey) or {}
 	local beliCodes = { "FUDD10", "fudd10_v2", "Chandler" }
 	local mustWaitLevel, redeemInFlight, nextRedeemAt = {}, false, 0
+	local exhaustedKey = "IsCodesRanOut:" .. LocalPlayer.UserId
+	local codesRanOut = Storage:Get(exhaustedKey) == true
 	local function expBoostRemaining()
 		local num = tonumber(LocalPlayer:GetAttribute("ExpBoost")) or 0
 		local at = tonumber(LocalPlayer:GetAttribute("ExpBoostTick")) or tick()
@@ -8916,7 +8967,7 @@ local function Main()
 			return
 		end
 		local level = LocalPlayer.Data.Level.Value
-		local wantExp = level < MaxLevel and expBoostRemaining() <= 0
+		local wantExp = level < MaxLevel and not codesRanOut and expBoostRemaining() <= 0
 		local function codeReady(code)
 			local r = results[code]
 			if type(r) == "table" and slower(tostring(r.message or r.response or "")):find("must ", 1, true) then
@@ -8946,16 +8997,18 @@ local function Main()
 			return
 		end
 		redeemInFlight = true
-		local dirty = false
+		local dirty, expIncomplete = false, false
 		local okRun, errRun = xpcall(function()
 			local groups = wantExp and { beliCodes, expCodes } or { beliCodes }
 			for gi, codes in groups do
 				local isExpGroup = wantExp and gi == 2
 				for _, code in codes do
 					if not Running() or not API.ActivityAllowed() then
+						if isExpGroup then expIncomplete = true end
 						return
 					end
 					if isExpGroup and expBoostRemaining() > 0 then
+						expIncomplete = true
 						return
 					end
 					if codeReady(code) then
@@ -8971,9 +9024,11 @@ local function Main()
 							or text:find("try again", 1, true) ~= nil
 						local accepted = response == true or text:find("succ", 1, true) ~= nil
 						if not ok or isRetryable then
+							if isExpGroup then expIncomplete = true end
 							nextRedeemAt = clk() + 60
 							return
 						elseif isMust then
+							if isExpGroup then expIncomplete = true end
 							mustWaitLevel[code] = level
 						else
 							results[code] = {
@@ -8985,11 +9040,19 @@ local function Main()
 							dirty = true
 						end
 						if isExpGroup and accepted then
+							expIncomplete = true
 							return
 						end
-						task.wait(0.25)
+						task.wait()
+					elseif isExpGroup and results[code] == nil then
+						expIncomplete = true
 					end
 				end
+			end
+			if wantExp and not expIncomplete and expBoostRemaining() <= 0 then
+				codesRanOut = true
+				Storage:Set(exhaustedKey, true)
+				dirty = true
 			end
 		end, debug.traceback)
 		if dirty then
@@ -14590,7 +14653,6 @@ local function Main()
 		API.BindActivity()
 		pcall(CheckBuso)
 		pcall(CheckHakiPurchases)
-		pcall(RedeemAllCodes)
 		API.BootComplete = true
 		API.EndActivity()
 	end
