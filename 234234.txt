@@ -1783,6 +1783,7 @@ local function Main()
 		return nearest
 	end
 	local missingContext, missingSince, missingLastCheck = nil, nil, nil
+	local evadingLowHp, evadingChar = false, nil
 	function CombatController.Attack(h, X, w, D, camp, includeBosses)
 		local pinned = typeof(h) == "Instance" and h or nil
 		local startChar = LocalPlayer.Character
@@ -1925,7 +1926,26 @@ local function Main()
 						end
 						break
 					end
-					TweenController.Create(FarmPose(tostring(L), p.CFrame))
+					local myHum = getHum(startChar)
+					if evadingChar ~= startChar then
+						evadingLowHp = false
+						evadingChar = startChar
+					end
+					local hpRatio = (myHum and myHum.MaxHealth > 0) and (myHum.Health / myHum.MaxHealth) or 1
+					if hpRatio < 0.30 then
+						evadingLowHp = true
+						evadingChar = startChar
+					elseif evadingLowHp and hpRatio >= 0.65 then
+						evadingLowHp = false
+					end
+					if evadingLowHp then
+						lastDamage = clk()
+						roundStarted = lastDamage
+						TweenController.Create(FarmPose(tostring(L), p.CFrame, false, true))
+						continue
+					end
+					local shouldOrbit = isBoss or API.CurrentTask == "RaidController"
+					TweenController.Create(FarmPose(tostring(L), p.CFrame, shouldOrbit, false))
 					CombatController.Grab(tostring(L))
 					if (MonResult:GetAttribute("TrashHubSkipUntil") or 0) > clk() then
 						break
@@ -4696,8 +4716,15 @@ local function Main()
 			or (round.includeBosses or not mob:GetAttribute("IsBoss"))
 				and IsBringMobInRange(mob, round.anchor, round.radius)
 	end
-	function FarmPose(name, fallback)
+	function FarmPose(name, fallback, orbit, evade)
 		fallback = typeof(fallback) == "CFrame" and fallback or CFrame.new(fallback)
+		if evade then
+			return CFrame.new(fallback.Position + Vector3.new(0, 140, 0))
+		end
+		if orbit then
+			local angle = (clk() * 5.5) % (math.pi * 2)
+			return CFrame.new(fallback.Position + Vector3.new(math.cos(angle) * 28, 30, math.sin(angle) * 28))
+		end
 		return fallback + Vector3.new(0, 32, 0)
 	end
 	onCleanup(function()
@@ -7703,7 +7730,7 @@ local function Main()
 	do
 		local raid = FH.RaidController
 		local lastTimer, startingAt, startingEpoch, retryAt, cancelEpoch = -mhug, nil, nil, 0, 0
-		local localRetried = false
+		local localRetried, noIslandSince = false, nil
 		local auraSeen, auraIsland, auraCharacter, nextTop3At = {}, nil, nil, 0
 		local function clearAura()
 			tclear(auraSeen)
@@ -7840,6 +7867,7 @@ local function Main()
 			startingEpoch = nil
 			state.exiting = false
 			localRetried = false
+			noIslandSince = nil
 			state.status = reason
 			state.phase = reason == "active" and "active" or "idle"
 			retryAt = clk() + (delay or 0)
@@ -8143,6 +8171,7 @@ local function Main()
 		local cancellingOnExit = false
 		local function resetRaidOnDeathOrEviction(native)
 			clearAura()
+			noIslandSince = nil
 			state.enteredIsland = false
 			state.raidCharacter = nil
 			state.finished = false
@@ -8155,6 +8184,7 @@ local function Main()
 			if native == true then
 				state.abortedNativeGhost = true
 			end
+			SetMain("Raid Ended - Resuming Tasks")
 			if API.CancelRaid and not cancellingOnExit then
 				cancellingOnExit = true
 				pcall(API.CancelRaid)
@@ -8172,6 +8202,14 @@ local function Main()
 					row.pending = false
 					row.status = "respawn confirmed"
 					row.confirmedAt = workspace:GetServerTimeNow()
+					resetRaidOnDeathOrEviction(native)
+					raidRecoveryLostAt = nil
+					return false
+				end
+				local recoveryPos = getRoot(char) and getRoot(char).Position
+				if recoveryPos and recoveryPos.Magnitude < 45000 and clk() - (row.startedClk or 0) > 10 then
+					row.pending = false
+					row.status = "recovery unblocked on main map"
 					resetRaidOnDeathOrEviction(native)
 					raidRecoveryLostAt = nil
 					return false
@@ -8196,6 +8234,7 @@ local function Main()
 			state.recovery = {
 				pending = true,
 				character = char,
+				startedClk = clk(),
 				at = workspace:GetServerTimeNow(),
 				reason = exitFailed and "native exit exhausted" or "raid disappeared",
 				status = "resetting character",
@@ -8260,7 +8299,7 @@ local function Main()
 							char ~= state.raidCharacter
 							or not human
 							or human.Health <= 0
-							or (island == nil and rootPos ~= nil and rootPos.Magnitude < 7000)
+							or (island == nil and rootPos ~= nil and rootPos.Magnitude < 45000)
 						)
 					then
 						resetRaidOnDeathOrEviction(native)
@@ -8275,7 +8314,7 @@ local function Main()
 			end
 			if state.enteredIsland then
 				local deadOrRespawned = char ~= state.raidCharacter or not human or human.Health <= 0
-				local evictedToMain = island == nil and rootPos ~= nil and rootPos.Magnitude < 7000
+				local evictedToMain = island == nil and rootPos ~= nil and rootPos.Magnitude < 45000
 				if deadOrRespawned or evictedToMain then
 					resetRaidOnDeathOrEviction(native)
 					return false
@@ -8285,7 +8324,7 @@ local function Main()
 				state.raidCharacter = char
 				state.abortedNativeGhost = nil
 			end
-			if native ~= true or island ~= nil or API.RaidStarting then
+			if native ~= true or island ~= nil then
 				state.abortedNativeGhost = nil
 			end
 			if state.abortedNativeGhost then
@@ -8315,6 +8354,9 @@ local function Main()
 		raid:RegisterMethod("Refresh", function()
 			if API.IsRaidBusy() then
 				return true
+			end
+			if state.abortedNativeGhost and LocalPlayer:GetAttribute("IslandRaiding") == true then
+				return nil
 			end
 			if clk() < retryAt then
 				return nil
@@ -8588,9 +8630,20 @@ local function Main()
 					clearStart("active")
 					local island = currentIsland()
 					if not island then
+						if root.Position.Magnitude < 45000 then
+							noIslandSince = noIslandSince or clk()
+							if clk() - noIslandSince >= 12 then
+								resetRaidOnDeathOrEviction(LocalPlayer:GetAttribute("IslandRaiding"))
+								clearStart("outside raid map", 15)
+								return
+							end
+						else
+							noIslandSince = nil
+						end
 						state.status = "waiting for native raid arrival / next island"
 						return
 					end
+					noIslandSince = nil
 					auraWorker = EngineTask.spawn(function()
 						while allowed() and API.IsRaidActive() and currentIsland() == island do
 							raidAuraTick(island, character)
