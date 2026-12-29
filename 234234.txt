@@ -6576,6 +6576,36 @@ local function Main()
 			end
 		end)
 	end
+	local function LiveBoss(name)
+		local boss = name and SS.Enemies[name]
+		local human = boss and boss:FindFirstChild("Humanoid")
+		return human and human.Health > 0 and boss or nil
+	end
+	local function QuestForMobs(names)
+		local best
+		for id, rows in farmQuest do
+			for index, row in rows do
+				if
+					type(row) == "table"
+					and row.Task
+					and row.LevelReq
+					and row.LevelReq <= LocalPlayer.Data.Level.Value
+					and (not best or row.LevelReq > best.level)
+				then
+					for name in row.Task do
+						if tfind(names, name) then
+							best = { name = name, id = id, index = index, level = row.LevelReq }
+							break
+						end
+					end
+				end
+			end
+		end
+		if best then
+			best.npc = nearestQuestNpc(best.id, best.index, nil)
+		end
+		return best
+	end
 	local function NeedBossKey()
 		if KeyMustStay() then
 			return
@@ -6590,12 +6620,19 @@ local function Main()
 		end
 		if SeaIndex == 2 then
 			local unlocks = API.Sea2Unlocks
-			local frost, forgotten = farmQuest.FrostQuest, farmQuest.ForgottenQuest
-			if not unlocks.death and frost and level >= frost[1].LevelReq then
+			if not unlocks.death and LiveBoss("Awakened Ice Admiral") then
 				return "Awakened Ice Admiral"
 			end
-			if not unlocks.sharkman and forgotten and level >= forgotten[1].LevelReq then
+			if not unlocks.sharkman and LiveBoss("Tide Keeper") then
 				return "Tide Keeper"
+			end
+			if level >= 1500 then
+				if not unlocks.death then
+					return "Awakened Ice Admiral"
+				end
+				if not unlocks.sharkman then
+					return "Tide Keeper"
+				end
 			end
 			if
 				level >= 1500
@@ -6642,17 +6679,13 @@ local function Main()
 		end
 	end
 	API.NeedBossKey = NeedBossKey
-	local function LiveBoss(name)
-		local boss = name and SS.Enemies[name]
-		local human = boss and boss:FindFirstChild("Humanoid")
-		return human and human.Health > 0 and boss or nil
-	end
 	local nextBossHopTry = 0
 	FH.BossKeyHunt:Register()
 	FH.BossKeyHunt:RegisterMethod("Refresh", function()
 		if SeaIndex ~= 2 or CanFarmMob(SS.Enemies.Core) then
 			return
 		end
+		Sea2UnlocksReady()
 		local name = NeedBossKey()
 		if not name then
 			return
@@ -6736,6 +6769,28 @@ local function Main()
 			end
 			return
 		end
+		if not (guideData.QuestData and guideData.QuestData.Info) and clk() >= (FH.BossKeyHunt:Get("NextQuestTry") or 0) then
+			local bossQuest = QuestForMobs({ name })
+			if bossQuest and bossQuest.id and bossQuest.index and bossQuest.npc then
+				if CaculateDistance(bossQuest.npc) > 25 then
+					SetMain(route .. " | claiming quest for " .. name)
+					TweenController.Create(bossQuest.npc + Vector3.new(0, 5, 3))
+					return
+				end
+				FH.BossKeyHunt:Set("NextQuestTry", clk() + 15)
+				SetMain(route .. " | starting quest for " .. name)
+				pcall(J.StartQuest, bossQuest.id, bossQuest.index)
+				local qEnd = clk() + 2
+				while
+					API.ActivityAllowed()
+					and clk() < qEnd
+					and LiveBoss(name)
+					and ClaimMatches(bossQuest.id, bossQuest.index) ~= true
+				do
+					task.wait(0.1)
+				end
+			end
+		end
 		local spawn = SS.MobRegions[name] and SS.MobRegions[name][1]
 		if not spawn then
 			SetMain(route .. " | missing spawn for " .. name)
@@ -6758,15 +6813,24 @@ local function Main()
 		else
 			SetMain(route .. " | checking spawn for " .. name)
 		end
-		task.wait(3)
-		enemies = workspace:FindFirstChild("Enemies")
-		if CaculateDistance(spawn) > 100 or CanFarmMob(enemies and enemies:FindFirstChild(name)) then
+		local dropWaitEnd = clk() + 3
+		while API.ActivityAllowed() and clk() < dropWaitEnd do
+			if KeyMustStay() then
+				return
+			end
+			enemies = workspace:FindFirstChild("Enemies")
+			if CanFarmMob(enemies and enemies:FindFirstChild(name)) then
+				return
+			end
+			task.wait(0.25)
+		end
+		if CaculateDistance(spawn) > 100 then
 			return
 		end
 		if name == "Don Swan" and FH.ThirdSeaPuzzle.Methods.Refresh:Call() then
 			return
 		end
-		if NeedBossKey() == name then
+		if LocalPlayer.Data.Level.Value >= 1500 and NeedBossKey() == name then
 			API.EndActivity()
 			API.RequestHop("boss key")
 		end
@@ -6943,31 +7007,6 @@ local function Main()
 		KeyPending = KeyMustStay,
 		NeedBossKey = NeedBossKey,
 	})
-	local function QuestForMobs(names)
-		local best
-		for id, rows in farmQuest do
-			for index, row in rows do
-				if
-					type(row) == "table"
-					and row.Task
-					and row.LevelReq
-					and row.LevelReq <= LocalPlayer.Data.Level.Value
-					and (not best or row.LevelReq > best.level)
-				then
-					for name in row.Task do
-						if tfind(names, name) then
-							best = { name = name, id = id, index = index, level = row.LevelReq }
-							break
-						end
-					end
-				end
-			end
-		end
-		if best then
-			best.npc = nearestQuestNpc(best.id, best.index, nil)
-		end
-		return best
-	end
 	local localMaterials = {}
 	for name, row in GodhumanMaterials do
 		if row[2] == SeaIndex then
