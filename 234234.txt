@@ -4394,7 +4394,7 @@ local function Main()
 		local delta = farmDestination.Position - root.Position
 		local distance = delta.Magnitude
 		local direction = distance > 0.1 and delta.Unit
-		local speed = 220
+		local speed = 200
 		local boost = direction and SeaIndex == 3 and NormalFarmMovement() and EliteSpeedBuff(char, human)
 		if boost then
 			speed = 320
@@ -5845,7 +5845,7 @@ local function Main()
 	end
 	local nextQuestClaim = 0
 	local function QuestTravelBudget(npc)
-		return clmp(CaculateDistance(npc) / 220 + 15, 30, 330)
+		return clmp(CaculateDistance(npc) / 200 + 15, 30, 330)
 	end
 	local alternateCamp, nextAlternateCamp = nil, 0
 	local function FarmAlternateCamp(name, id, held, questDone)
