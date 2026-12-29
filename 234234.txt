@@ -6755,7 +6755,10 @@ local function Main()
 				and Config.WaitSea2DarkFragment
 				and (
 					not (API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard"))
+					and not (Config.Hop and (Config.Hop.Enable == false or Config.Hop.FindDarkbeard == false))
 					or (API.Modules.Darkbeard.HasAvailableChest and API.Modules.Darkbeard.HasAvailableChest())
+					or not Config.Hop
+					or Config.Hop.Enable ~= false
 				)
 			then
 				return "Darkbeard"
@@ -6764,10 +6767,10 @@ local function Main()
 			if API.CurrentTask == "EliteHunterController" then
 				return "Elite"
 			end
+			if API.CurrentTask == "EndGameBossAndV4" then
+				return "EndGameBoss"
+			end
 			if level >= MaxLevel then
-				if API.CurrentTask == "EndGameBossAndV4" then
-					return "Longma"
-				end
 				if API.CurrentTask == "SwordMasteryAndCDK" then
 					return "CDKBoss"
 				end
@@ -6799,19 +6802,20 @@ local function Main()
 			if CanFarmMob(SS.Enemies.Darkbeard) then
 				return "Darkbeard"
 			end
-			if Config.Hop and (Config.Hop.Enable == false or Config.Hop.FindDarkbeard == false) then
-				return
-			end
 			local dbMod = API.Modules and API.Modules.Darkbeard
-			if API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard") then
+			local dbApiDown = (API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard"))
+				or (Config.Hop and (Config.Hop.Enable == false or Config.Hop.FindDarkbeard == false))
+			if dbApiDown then
 				if
 					not (
 						Config.WaitSea2DarkFragment
 						and LocalPlayer.Data.Level.Value >= 1500
 						and API.InventoryKnown
-						and dbMod
-						and dbMod.HasAvailableChest
-						and dbMod.HasAvailableChest()
+						and (
+							(dbMod and dbMod.HasAvailableChest and dbMod.HasAvailableChest())
+							or not Config.Hop
+							or Config.Hop.Enable ~= false
+						)
 					)
 				then
 					return nil
@@ -10375,6 +10379,84 @@ local function Main()
 			Saber.HasSaber = hasSaber
 			return Saber
 		end)()
+		local chestCollection = Services.CollectionService
+		local chestAvailCache, nextChestScanAt = false, 0
+		local function hasAvailableTaggedChest()
+			if clk() < nextChestScanAt then
+				return chestAvailCache
+			end
+			nextChestScanAt = clk() + 10
+			local found = false
+			for _, x in chestCollection:GetTagged("_ChestTagged") do
+				if
+					x.Parent
+					and x:IsDescendantOf(workspace)
+					and x:GetAttribute("IsDisabled") ~= true
+					and x:FindFirstChildWhichIsA("TouchTransmitter", true) ~= nil
+				then
+					found = true
+					break
+				end
+			end
+			chestAvailCache = found
+			return found
+		end
+		local function collectTaggedChests(label, stopFn)
+			local root = currentRoot()
+			if not root then
+				return false, 0
+			end
+			local list = {}
+			for _, x in chestCollection:GetTagged("_ChestTagged") do
+				if
+					x.Parent
+					and x:IsDescendantOf(workspace)
+					and x:GetAttribute("IsDisabled") ~= true
+					and x:FindFirstChildWhichIsA("TouchTransmitter", true) ~= nil
+				then
+					local p = x:IsA("BasePart") and x.Position or (x:IsA("Model") and x:GetPivot().Position)
+					if p then
+						tins(list, { obj = x, pos = p, dist = (root.Position - p).Magnitude })
+					end
+				end
+			end
+			if #list == 0 then
+				nextChestScanAt = 0
+				return false, 0
+			end
+			table.sort(list, function(a, b)
+				return a.dist < b.dist
+			end)
+			local limit = mmin(#list, 15)
+			local picked = 0
+			for i = 1, limit do
+				if not API.ActivityAllowed() or (stopFn and stopFn()) then
+					break
+				end
+				local entry = list[i]
+				local chest = entry.obj
+				if chest.Parent and chest:GetAttribute("IsDisabled") ~= true then
+					SetMain(label .. " (" .. i .. "/" .. limit .. ")")
+					API.AllowUnderground = true
+					local arrived = flyTo(entry.pos + Vector3.new(0, 2.5, 0), 12, 35, function()
+						return (stopFn and stopFn())
+							or not chest.Parent
+							or chest:GetAttribute("IsDisabled") == true
+					end)
+					API.AllowUnderground = nil
+					if arrived and chest.Parent and chest:GetAttribute("IsDisabled") ~= true then
+						local part = chest:IsA("BasePart") and chest or chest:FindFirstChildWhichIsA("BasePart", true)
+						if part then
+							fireTouch(part)
+						end
+						picked += 1
+						task.wait(0.15)
+					end
+				end
+			end
+			nextChestScanAt = 0
+			return picked > 0, picked
+		end
 		Modules.Darkbeard = (function()
 			local Darkbeard = {}
 			local DARK_ARENA_CF = CFrame.new(3777.6, 24.5, -3545.2)
@@ -10409,30 +10491,15 @@ local function Main()
 				end
 				return FindTargetInZone("darkbeard") ~= nil
 			end
-			local CollectionService = Services.CollectionService
-			local chestAvailCache, nextChestScanAt = false, 0
+			local function darkbeardApiUnavailable()
+				return (API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard"))
+					or (Config.Hop and (Config.Hop.Enable == false or Config.Hop.FindDarkbeard == false))
+			end
 			function Darkbeard.HasAvailableChest()
 				if SeaIndex ~= 2 or hasTool("Fist of Darkness") or FindTargetInZone("darkbeard") then
 					return false
 				end
-				if clk() < nextChestScanAt then
-					return chestAvailCache
-				end
-				nextChestScanAt = clk() + 10
-				local found = false
-				for _, x in CollectionService:GetTagged("_ChestTagged") do
-					if
-						x.Parent
-						and x:IsDescendantOf(workspace)
-						and x:GetAttribute("IsDisabled") ~= true
-						and x:FindFirstChildWhichIsA("TouchTransmitter", true) ~= nil
-					then
-						found = true
-						break
-					end
-				end
-				chestAvailCache = found
-				return found
+				return hasAvailableTaggedChest()
 			end
 			local function killDarkbeard()
 				SetMain("Darkbeard | Defeating Boss")
@@ -10444,64 +10511,12 @@ local function Main()
 				if SeaIndex ~= 2 or hasTool("Fist of Darkness") or FindTargetInZone("darkbeard") then
 					return false
 				end
-				local root = currentRoot()
-				if not root then
-					return false
-				end
-				local list = {}
-				for _, x in CollectionService:GetTagged("_ChestTagged") do
-					if
-						x.Parent
-						and x:IsDescendantOf(workspace)
-						and x:GetAttribute("IsDisabled") ~= true
-						and x:FindFirstChildWhichIsA("TouchTransmitter", true) ~= nil
-					then
-						local p = x:IsA("BasePart") and x.Position or (x:IsA("Model") and x:GetPivot().Position)
-						if p then
-							tins(list, { obj = x, pos = p, dist = (root.Position - p).Magnitude })
-						end
-					end
-				end
-				if #list == 0 then
-					return false
-				end
-				table.sort(list, function(a, b)
-					return a.dist < b.dist
-				end)
-				local limit = mmin(#list, 15)
-				local picked = 0
-				for i = 1, limit do
-					if
-						not API.ActivityAllowed()
+				local _, picked = collectTaggedChests("Darkbeard | Chest Fallback", function()
+					return SeaIndex ~= 2
 						or hasTool("Fist of Darkness")
 						or FindTargetInZone("darkbeard") ~= nil
-						or not (API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard"))
-					then
-						break
-					end
-					local entry = list[i]
-					local chest = entry.obj
-					if chest.Parent and chest:GetAttribute("IsDisabled") ~= true then
-						SetMain("Darkbeard | Chest Fallback (" .. i .. "/" .. limit .. ")")
-						API.AllowUnderground = true
-						local arrived = flyTo(entry.pos + Vector3.new(0, 2.5, 0), 12, 35, function()
-							return hasTool("Fist of Darkness")
-								or FindTargetInZone("darkbeard") ~= nil
-								or not chest.Parent
-								or chest:GetAttribute("IsDisabled") == true
-						end)
-						API.AllowUnderground = nil
-						if arrived and chest.Parent and chest:GetAttribute("IsDisabled") ~= true then
-							local part = chest:IsA("BasePart") and chest or chest:FindFirstChildWhichIsA("BasePart", true)
-							if part then
-								fireTouch(part)
-							end
-							picked += 1
-							task.wait(0.15)
-						end
-					end
-				end
-				nextChestScanAt = 0
+						or not darkbeardApiUnavailable()
+				end)
 				return hasTool("Fist of Darkness") or picked > 0
 			end
 			function Darkbeard.HasDarkFragment()
@@ -10543,18 +10558,25 @@ local function Main()
 					CombatController.Attack("Awakened Ice Admiral")
 					return
 				end
-				if API.ApiTargetHardCooling and API.ApiTargetHardCooling("darkbeard") then
-					collectFistChests()
+				if darkbeardApiUnavailable() then
+					if Darkbeard.HasAvailableChest() then
+						collectFistChests()
+						return
+					end
+					if not Config.Hop or Config.Hop.Enable ~= false then
+						SetMain("Darkbeard | Hopping for fresh chests")
+						if not hopBossKey() then
+							task.wait(1)
+						end
+						return
+					end
+					SetMain("Darkbeard | Waiting chest / live spawn")
+					task.wait(1)
 					return
 				end
 				if API.ApiTargetCooling and API.ApiTargetCooling("darkbeard") then
 					SetMain("Darkbeard | Retrying TrashHub API")
 					task.wait(0.5)
-					return
-				end
-				if Config.Hop and (Config.Hop.Enable == false or Config.Hop.FindDarkbeard == false) then
-					SetMain("Darkbeard | Hop disabled, waiting live spawn")
-					task.wait(1)
 					return
 				end
 				return API.HuntApiTarget("darkbeard")
@@ -11785,38 +11807,96 @@ local function Main()
 					if ShouldYieldForEvent and ShouldYieldForEvent("EndGameBossAndV4") then return end
 					return API.HuntApiTarget(target)
 				end
+				local function bossApiUnavailable(target, flagEnabled)
+					local hopOn = not Config.Hop or Config.Hop.Enable ~= false
+					return not hopOn
+						or not flagEnabled
+						or (API.ApiTargetHardCooling and API.ApiTargetHardCooling(target))
+				end
+				local function canChaliceChestFallback(target, flagEnabled)
+					local hopOn = not Config.Hop or Config.Hop.Enable ~= false
+					return bossApiUnavailable(target, flagEnabled)
+						and not hasTool("God's Chalice")
+						and (hasAvailableTaggedChest() or hopOn)
+				end
+				local function runBossOrChaliceFallback(target, label, flagEnabled)
+					if bossApiUnavailable(target, flagEnabled) then
+						if hasTool("God's Chalice") then
+							return
+						end
+						if hasAvailableTaggedChest() then
+							collectTaggedChests(label .. " | Chest for God's Chalice", function()
+								return SeaIndex ~= 3
+									or hasTool("God's Chalice")
+									or FindTargetInZone(target) ~= nil
+									or not bossApiUnavailable(target, flagEnabled)
+							end)
+							return
+						end
+						if not Config.Hop or Config.Hop.Enable ~= false then
+							SetMain(label .. " | Hopping for fresh chests")
+							if not hopBossKey() then
+								task.wait(1)
+							end
+							return
+						end
+						SetMain(label .. " | Waiting chest / live spawn")
+						task.wait(1)
+						return
+					end
+					if API.ApiTargetCooling and API.ApiTargetCooling(target) then
+						SetMain(label .. " | Retrying TrashHub API")
+						task.wait(0.5)
+						return
+					end
+					return hopApiTarget(target)
+				end
 				local function endGameTarget()
 					if SeaIndex ~= 3 or not API.InventoryKnown or not isGodhumanMaxed() then
 						return nil
 					end
-					local hopOn = not Config.Hop or Config.Hop.Enable ~= false
-					if Config.Items.Tushita ~= false and not hasOwnedItem("Tushita") then
+					local needTushita = Config.Items.Tushita ~= false and not hasOwnedItem("Tushita")
+					local tushitaFlag = not Config.Hop or Config.Hop.FindTushita ~= false
+					local needFractal = Config.Items.MirrorFractal ~= false and not hasOwnedItem("Mirror Fractal")
+					local fractalFlag = not Config.Hop or Config.Hop.FindMirrorFractal ~= false
+					local needValkyrie = Config.Items.ValkyrieHelm ~= false and not hasOwnedItem("Valkyrie Helm")
+					local valkyrieFlag = not Config.Hop or Config.Hop.FindValkyrieHelm ~= false
+					local pendingMastery = M.PendingSwordMastery and M.PendingSwordMastery()
+					if needTushita then
 						if
-							(hopOn and (isTushitaDoorOpened(false) or not API.ApiTargetCooling("ripindra")) and (not Config.Hop or Config.Hop.FindTushita ~= false))
-							or FindTargetInZone("ripindra") ~= nil
+							FindTargetInZone("ripindra") ~= nil
 							or getLiveBoss("Longma") ~= nil
+							or isTushitaDoorOpened(false)
+							or not bossApiUnavailable("ripindra", tushitaFlag)
 						then
 							return "tushita"
 						end
 					end
-					if M.PendingSwordMastery and M.PendingSwordMastery() then
-						return nil
-					end
-					if Config.Items.MirrorFractal ~= false and not hasOwnedItem("Mirror Fractal") then
+					if not pendingMastery then
 						if
-							(hopOn and not API.ApiTargetCooling("doughking") and (not Config.Hop or Config.Hop.FindMirrorFractal ~= false))
-							or FindTargetInZone("doughking") ~= nil
+							needFractal
+							and (FindTargetInZone("doughking") ~= nil or not bossApiUnavailable("doughking", fractalFlag))
 						then
 							return "fractal"
 						end
-					end
-					if Config.Items.ValkyrieHelm ~= false and not hasOwnedItem("Valkyrie Helm") then
 						if
-							(hopOn and not API.ApiTargetCooling("ripindra") and (not Config.Hop or Config.Hop.FindValkyrieHelm ~= false))
-							or FindTargetInZone("ripindra") ~= nil
+							needValkyrie
+							and (FindTargetInZone("ripindra") ~= nil or not bossApiUnavailable("ripindra", valkyrieFlag))
 						then
 							return "valkyrie"
 						end
+					end
+					if needTushita and canChaliceChestFallback("ripindra", tushitaFlag) then
+						return "tushita"
+					end
+					if pendingMastery then
+						return nil
+					end
+					if needFractal and canChaliceChestFallback("doughking", fractalFlag) then
+						return "fractal"
+					end
+					if needValkyrie and canChaliceChestFallback("ripindra", valkyrieFlag) then
+						return "valkyrie"
 					end
 					return nil
 				end
@@ -11842,11 +11922,11 @@ local function Main()
 								end
 								return
 							end
-							if not Config.Hop or (Config.Hop.Enable ~= false and Config.Hop.FindTushita ~= false) then
-								hopApiTarget("ripindra")
-							else
-								task.wait(1)
-							end
+							runBossOrChaliceFallback(
+								"ripindra",
+								"Tushita",
+								not Config.Hop or Config.Hop.FindTushita ~= false
+							)
 							return
 						end
 						local indra = FindTargetInZone("ripindra")
@@ -11881,24 +11961,22 @@ local function Main()
 							fightRipIndra(indra)
 							return
 						end
-						if Config.Hop and (Config.Hop.Enable == false or Config.Hop.FindValkyrieHelm == false) then
-							SetMain("Valkyrie Helm | Hop disabled, waiting rip_indra")
-							task.wait(1)
-							return
-						end
-						hopApiTarget("ripindra")
+						runBossOrChaliceFallback(
+							"ripindra",
+							"Valkyrie Helm",
+							not Config.Hop or Config.Hop.FindValkyrieHelm ~= false
+						)
 					elseif tgt == "fractal" then
 						local dk = FindTargetInZone("doughking")
 						if dk then
 							fightDoughKing(dk)
 							return
 						end
-						if Config.Hop and (Config.Hop.Enable == false or Config.Hop.FindMirrorFractal == false) then
-							SetMain("Mirror Fractal | Hop disabled, waiting Dough King")
-							task.wait(1)
-							return
-						end
-						hopApiTarget("doughking")
+						runBossOrChaliceFallback(
+							"doughking",
+							"Mirror Fractal",
+							not Config.Hop or Config.Hop.FindMirrorFractal ~= false
+						)
 					end
 				end)
 			end
