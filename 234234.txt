@@ -8905,14 +8905,14 @@ local function Main()
 	local ledgerKey = "RedeemCodes:" .. LocalPlayer.UserId
 	local results = Storage:Get(ledgerKey) or {}
 	local beliCodes = { "FUDD10", "fudd10_v2", "Chandler" }
-	local mustWaitLevel, redeemInFlight = {}, false
+	local mustWaitLevel, redeemInFlight, nextRedeemAt = {}, false, 0
 	local function expBoostRemaining()
 		local num = tonumber(LocalPlayer:GetAttribute("ExpBoost")) or 0
 		local at = tonumber(LocalPlayer:GetAttribute("ExpBoostTick")) or tick()
 		return mmax(0, num - (tick() - at))
 	end
 	RedeemAllCodes = function()
-		if redeemInFlight or not API.ActivityAllowed() then
+		if redeemInFlight or clk() < nextRedeemAt or not API.ActivityAllowed() then
 			return
 		end
 		local level = LocalPlayer.Data.Level.Value
@@ -8946,6 +8946,7 @@ local function Main()
 			return
 		end
 		redeemInFlight = true
+		local dirty = false
 		local okRun, errRun = xpcall(function()
 			local groups = wantExp and { beliCodes, expCodes } or { beliCodes }
 			for gi, codes in groups do
@@ -8963,27 +8964,27 @@ local function Main()
 						local message = type(response) == "string" and response or type(extra) == "string" and extra or ""
 						local text = slower(message)
 						local isMust = text:find("must ", 1, true) ~= nil
-						local terminal = not isMust and (response == true
-							or text:find("success", 1, true)
-							or text:find("already", 1, true)
-							or text:find("invalid", 1, true)
-							or text:find("expired", 1, true)
-							or text:find("not found", 1, true)
-							or text:find("does not exist", 1, true))
-						local row = {
-							ok = ok,
-							response = tostring(response),
-							message = message,
-							accepted = response == true or text:find("success", 1, true) ~= nil,
-						}
-						if isMust then
+						local isRetryable = text:find("wait", 1, true) ~= nil
+							or text:find("slow", 1, true) ~= nil
+							or text:find("too fast", 1, true) ~= nil
+							or text:find("cooldown", 1, true) ~= nil
+							or text:find("try again", 1, true) ~= nil
+						local accepted = response == true or text:find("succ", 1, true) ~= nil
+						if not ok or isRetryable then
+							nextRedeemAt = clk() + 60
+							return
+						elseif isMust then
 							mustWaitLevel[code] = level
-						elseif ok and terminal then
-							results[code] = row
-							Storage:Set(ledgerKey, results)
-							Storage:Save()
+						else
+							results[code] = {
+								ok = ok,
+								response = tostring(response),
+								message = message,
+								accepted = accepted,
+							}
+							dirty = true
 						end
-						if isExpGroup and row.accepted then
+						if isExpGroup and accepted then
 							return
 						end
 						task.wait(0.25)
@@ -8991,6 +8992,10 @@ local function Main()
 				end
 			end
 		end, debug.traceback)
+		if dirty then
+			Storage:Set(ledgerKey, results)
+			Storage:Save()
+		end
 		redeemInFlight = false
 		if not okRun and not isExpectedCancel(errRun) then
 			error(errRun, 0)
