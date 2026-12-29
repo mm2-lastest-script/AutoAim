@@ -466,11 +466,17 @@ local function Invoke(remote, ...)
 		error("Activity cancelled before remote: " .. remote.Name, 0)
 	end
 	local args, result, done = table.pack(...), nil, false
+	local timeout = args[1] == "StartQuest" and 3 or 15
 	local worker = task.spawn(function()
 		result = table.pack(pcall(remote.InvokeServer, remote, table.unpack(args, 1, args.n)))
 		done = true
 	end)
-	local deadline = clk() + (args[1] == "StartQuest" and 3 or 15)
+	EngineTask.delay(timeout + 0.5, function()
+		if not done and worker and coroutine.status(worker) ~= "dead" then
+			pcall(task.cancel, worker)
+		end
+	end)
+	local deadline = clk() + timeout
 	while Running() and allowed() and not done and clk() < deadline do
 		EngineTask.wait(0.05)
 	end
@@ -727,12 +733,13 @@ local function Main()
 	RefreshPlayerData()
 	local respawnGeneration = 0
 	function RegisterLocalPlayerEventsConnection()
+		local myGen = respawnGeneration
 		for k, W in SS.Connections.LocalPlayer do
 			safeDisc(W)
 			SS.Connections.LocalPlayer[k] = nil
 		end
 		AwaitUntilPlayerLoaded(LocalPlayer)
-		if not Running() then
+		if not Running() or myGen ~= respawnGeneration then
 			return
 		end
 		local char = LocalPlayer.Character
@@ -744,6 +751,10 @@ local function Main()
 		local root = char:FindFirstChild("HumanoidRootPart")
 		if not human or not root then
 			return
+		end
+		for k, W in SS.Connections.LocalPlayer do
+			safeDisc(W)
+			SS.Connections.LocalPlayer[k] = nil
 		end
 		LocalPlayer:SetAttribute("IsAvailable", human.Health > 10)
 		Character = char
@@ -1778,6 +1789,7 @@ local function Main()
 		end
 		API.EnsureSimRadius(true)
 		h = pinned and { pinned.Name } or type(h) == "string" and { h } or (h or {})
+		local searchCtx = tostring(API.CurrentTask) .. "\0" .. table.concat(h, "|")
 		local canTarget = API.CanTargetModel or CanFarmMob
 		for y, L in h do
 			MonResult = nil
@@ -1797,7 +1809,7 @@ local function Main()
 			if MonResult and canTarget(MonResult) then
 				L = MonResult.Name
 				LastFound = os.time()
-				missingContext = tostring(API.CurrentTask) .. "\0" .. tostring(L)
+				missingContext = searchCtx
 				missingSince = nil
 				missingLastCheck = clk()
 				local bringStarted = false
@@ -1938,7 +1950,7 @@ local function Main()
 				end
 			elseif not X and not pinned then
 				local nowClk = clk()
-				local ctxKey = tostring(API.CurrentTask) .. "\0" .. tostring(L)
+				local ctxKey = searchCtx
 				if missingContext ~= ctxKey or (missingLastCheck and nowClk - missingLastCheck > 5) then
 					missingContext = ctxKey
 					missingSince = nowClk
@@ -1950,7 +1962,7 @@ local function Main()
 					missingSince = nowClk
 					LastFound = os.time()
 					if
-						not KeyMustStay()
+						not (API.KeyMustStay and API.KeyMustStay())
 						and not API.InCdkDimension
 						and not (API.IsRaidBusy and API.IsRaidBusy())
 						and (not Config.Hop or Config.Hop.Enable ~= false)
@@ -2360,6 +2372,7 @@ local function Main()
 		FH.RaidController:Set("CurrentChip", "Flame")
 	end)
 	FH.RaidController:RegisterMethod("GetRaidableFruit", function()
+		local eatKey = normalizeFruitKey(Config.EatFruit)
 		local fruit, count = nil, 0
 		for _, row in SS.Backpack do
 			if
@@ -2367,6 +2380,7 @@ local function Main()
 				and row.Value
 				and row.Value < 1000000
 				and not tfind(SS.IgnoreStoreFruits, row.Name)
+				and (eatKey == "" or normalizeFruitKey(row.Name) ~= eatKey)
 			then
 				count += row.Count or 1
 				if not fruit or row.Value < fruit.Value then
@@ -2568,6 +2582,17 @@ local function Main()
 			FH.UtillyItemsActivitation:Set("CurrentProgressLevel", "Red Key")
 			return "Red Key"
 		end
+		if
+			SeaIndex == 3
+			and SS.Tools["Hallow Essence"]
+			and not SS.Enemies["Soul Reaper"]
+			and not RS:FindFirstChild("Soul Reaper")
+			and API.LockedTask ~= "SwordMasteryAndCDK"
+			and clk() >= (API.NextHallowEssenceAt or 0)
+		then
+			FH.UtillyItemsActivitation:Set("CurrentProgressLevel", "Soul Reaper Spawner")
+			return "Soul Reaper Spawner"
+		end
 	end)
 	FH.UtillyItemsActivitation:RegisterMethod("Start", function()
 		local k = FH.UtillyItemsActivitation:Get("CurrentProgressLevel")
@@ -2737,6 +2762,20 @@ local function Main()
 			then
 				IsFireEssenceGave = true
 				API.TryTalonPurchase()
+			end
+		elseif k == "Soul Reaper Spawner" then
+			FH.LocalPlayerController.Methods.EquipTool:Call("Hallow Essence")
+			local hc = mapChild("Haunted Castle")
+			local summoner = hc and hc:FindFirstChild("Summoner")
+			local det = summoner and summoner:FindFirstChild("Detection")
+			local dest = det and det.CFrame or CFrame.new(-9530.0126953125, 6.104853630065918, 6054.83349609375)
+			SetMain("Hallow Essence | Spawning Soul Reaper")
+			TweenController.Create(dest)
+			if CaculateDistance(dest.Position) < 40 then
+				API.NextHallowEssenceAt = clk() + 10
+				if det and det:IsA("BasePart") then
+					snapTouch(det, 40)
+				end
 			end
 		end
 	end)
@@ -3286,7 +3325,7 @@ local function Main()
 				end
 				pcall(writefile, file, http:JSONEncode(record))
 			end
-			local busy, nextTry, cache, cacheAt = false, 0, {}, -mhug
+			local busy, nextTry, urgentNextTry, cache, cacheAt = false, 0, 0, {}, -mhug
 			local attempt, currentReason, onTeleportConn = 0, nil, nil
 			local function currentJob()
 				local b = getBrowser()
@@ -3454,6 +3493,9 @@ local function Main()
 				record.pending = nil
 				save()
 				nextTry = clk() + (currentReason == "boss key" and 2 or 30)
+				if currentReason == "player combat" or currentReason == "nearby player" then
+					urgentNextTry = clk() + 5
+				end
 				API.Metrics = API.Metrics or {}
 				local metric = API.Metrics.Hop or {}
 				metric.status = "failed"
@@ -3492,7 +3534,9 @@ local function Main()
 					return rejected(reason, "non-farm task")
 				end
 				local bypassNextTry = HopPolicy.ShouldBypassNextTry(reason, retry)
-				if not bypassNextTry and clk() < nextTry then
+				if bypassNextTry and clk() < urgentNextTry then
+					return rejected(reason, "retry waiting")
+				elseif not bypassNextTry and clk() < nextTry then
 					return rejected(reason, "retry waiting")
 				end
 				if not urgent and API.IsRaidBusy and API.IsRaidBusy() then
@@ -3615,6 +3659,7 @@ local function Main()
 											or status == Enum.TeleportState.WaitingForServer
 											or status == Enum.TeleportState.InProgress
 										then
+											urgentNextTry = 0
 											startedAt = startedAt or clk()
 										end
 									end
@@ -5416,7 +5461,8 @@ local function Main()
 		if not door then
 			return nil, "unknown"
 		end
-		return door, door:FindFirstChild("PhoeyuDoor") and "locked" or "door absent"
+		local locked = door:FindFirstChild("PhoeyuDoor", true) or door:FindFirstChild("Keyhole", true)
+		return door, locked and "locked" or "door absent"
 	end
 	function PendingProgressKey()
 		if SeaIndex ~= 2 then
@@ -5436,7 +5482,7 @@ local function Main()
 			end
 		end
 	end
-	local function KeyMustStay()
+	local function KeyMustStay(ignoreHallow)
 		local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
 		local char = LocalPlayer.Character
 		for _, name in
@@ -5452,7 +5498,8 @@ local function Main()
 			}
 		do
 			if
-				(backpack and backpack:FindFirstChild(name) or char and char:FindFirstChild(name))
+				(not ignoreHallow or name ~= "Hallow Essence")
+				and (backpack and backpack:FindFirstChild(name) or char and char:FindFirstChild(name))
 				and not (API.ProgressKeys[name] and API.ProgressKeys[name].confirmed)
 			then
 				return true
@@ -5492,7 +5539,7 @@ local function Main()
 				keyRetries[name] = clk() + 10
 				return
 			end
-			local locked = door:FindFirstChild("PhoeyuDoor")
+			local locked = door:FindFirstChild("PhoeyuDoor", true) or door:FindFirstChild("Keyhole", true)
 			local target = locked or door
 			local cf = target:IsA("BasePart") and target.CFrame or target:GetPivot()
 			SetMain("Library Key | Approaching library door")
@@ -5573,14 +5620,14 @@ local function Main()
 				local response = CommF("BuyDeathStep", true)
 				result.deathResponse = tostring(response)
 				death = (response == 1) or (doorState == "door absent")
-				if death then
+				if response == 1 then
 					local row = {
 						at = os.time(),
 						response = tostring(response),
 						responseType = typeof(response),
 						confirmed = true,
 						door = doorState,
-						status = response == 1 and "Death Step owned" or "library door absent",
+						status = "Death Step owned",
 					}
 					API.ProgressKeys["Library Key"] = row
 					Storage:Set("KeyReceipt:Library Key", row)
@@ -6345,9 +6392,9 @@ local function Main()
 						ch = LocalPlayer.Character
 						stillHeld = (tool.Parent == bp or tool.Parent == ch)
 					end
-					local full = (response == 1 or (count > 0 and response ~= true)) and stillHeld
+					local full = (response == 1) and stillHeld
 					local unstorable = full
-					if not unstorable and type(response) == "string" then
+					if not unstorable and stillHeld and type(response) == "string" then
 						local lower = slower(response)
 						if
 							sfind(lower, "already", 1, true)
@@ -7241,13 +7288,13 @@ local function Main()
 		beginMeleeAction = function()
 			if
 				not allowed(API.ActivityEpoch, LocalPlayer.Character)
-				or API.LockedTask
+				or (API.LockedTask and API.LockedTask ~= "UtillyItemsActivitation")
 				or API.QuestApproach
 				or API.RewardRollBusy
 			then
 				error(blocked, 0)
 			end
-			CurrentTask = "MeleesController"
+			CurrentTask = API.LockedTask == "UtillyItemsActivitation" and "UtillyItemsActivitation" or "MeleesController"
 			API.BeginActivity(CurrentTask)
 		end
 		local function receipt(name)
@@ -8958,7 +9005,7 @@ local function Main()
 				TweenController.Create(pos)
 				task.wait(0.08)
 			end
-			return CaculateDistance(pos) <= limit
+			return API.ActivityAllowed() and CaculateDistance(pos) <= limit
 		end
 		local function nearestTeamSpawn(nearPos, fallback)
 			local world = workspace:FindFirstChild("_WorldOrigin")
@@ -10519,7 +10566,7 @@ local function Main()
 						return recipesMap
 					end
 					recipesAt = clk()
-					local ok, res = pcall(juiceRF.InvokeServer, juiceRF, { Context = "GetRecipesAndMaterials" })
+					local ok, res = pcall(Invoke, juiceRF, { Context = "GetRecipesAndMaterials" })
 					if ok and type(res) == "table" and type(res.Recipes) == "table" then
 						recipesMap = res.Recipes
 					end
@@ -10540,7 +10587,7 @@ local function Main()
 							return price
 						end
 					end
-					return 0
+					return 7500
 				end
 				local function updateMissingHakiCost()
 					local total = 0
@@ -10644,7 +10691,7 @@ local function Main()
 						return true
 					end
 					local before = invCount(target.berry)
-					local ok = claimBerryRF and pcall(claimBerryRF.InvokeServer, claimBerryRF, target.parent.Name, target.slot)
+					local ok = claimBerryRF and pcall(Invoke, claimBerryRF, target.parent.Name, target.slot)
 					task.wait(0.25)
 					refreshInv()
 					if ok and invCount(target.berry) > before then
@@ -10805,9 +10852,9 @@ local function Main()
 							return
 						end
 						if juiceRF then
-							pcall(juiceRF.InvokeServer, juiceRF, { Context = "Craft", StorageName = row.Name })
+							pcall(Invoke, juiceRF, { Context = "Craft", StorageName = row.Name })
 							task.wait(0.25)
-							pcall(juiceRF.InvokeServer, juiceRF, { Context = "FinishCraft", StorageName = row.Name })
+							pcall(Invoke, juiceRF, { Context = "FinishCraft", StorageName = row.Name })
 						end
 						task.wait(0.25)
 						refreshOwnedColors(true)
@@ -11970,26 +12017,22 @@ local function Main()
 							return
 						end
 						local cursed = ensureCryptStreamed()
-						local ped3 = cursed and cursed:FindFirstChild("Pedestal3")
-						local gem = cursed and cursed:FindFirstChild("PlacedGem")
-						local pr3 = ped3 and ped3:FindFirstChildWhichIsA("ProximityPrompt", true)
-						if gem and gem.Transparency ~= 0 and (pedestal3At == 0 or clk() - pedestal3At < 10) then
-							local pos = ped3 and (ped3:IsA("BasePart") and ped3.Position or ped3:GetPivot().Position)
-							if pos and CaculateDistance(pos) > 8 then
-								flyTo(pos, 8, 30)
-								return
-							end
-							if API.ClearMove then
-								API.ClearMove(true)
-							end
-							if pedestal3At == 0 then
-								pcall(CommF, "CDKQuest", "StartTrial", "Boss")
-								if pr3 and pr3.Enabled then
-									pr3.Enabled = false
+						if not cursed then
+							return
+						end
+						local ped3 = cursed:FindFirstChild("Pedestal3")
+						local gem = cursed:FindFirstChild("PlacedGem")
+						if not gem or gem.Transparency ~= 0 then
+							if clk() - pedestal3At > 2 then
+								if pedestal3At == 0 then
+									pcall(CommF, "CDKQuest", "StartTrial", "Boss")
 								end
 								pedestal3At = clk()
+								if ped3 then
+									promptObject(ped3, "Pedestal3")
+								end
 							end
-							task.wait(0.5)
+							task.wait(0.25)
 							return
 						end
 						local entrance = cursed and cursed:FindFirstChild("EntranceTouch")
@@ -12713,16 +12756,38 @@ local function Main()
 					or Storage:Get("NeedEctoplasmForGuitar") == true or Storage:Get("NeedDarkFragForGuitar") == true
 			end
 			local function missingSea2(skipCooling)
-				local needDarkFrag = invCount("Dark Fragment") < 1
-				if needDarkFrag and (not skipCooling or not API.ApiTargetCooling("darkbeard")
-					or hasTool("Fist of Darkness")) then return "Dark Fragment" end
-				if invCount("Ectoplasm") < 250 then return "Ectoplasm", routeMaterials.Ectoplasm end
-				for _, item in { "Magma Ore", "Mystic Droplet" } do
-					local row = GodhumanMaterials[item]
-					if invCount(item) < row[1] then return item, row end
+				local needGuitar = needsGuitarMaterials()
+				local needDarkFrag = needGuitar
+					and (Config.WaitSea2DarkFragment ~= false or Storage:Get("NeedDarkFragForGuitar") == true)
+					and invCount("Dark Fragment") < 1
+				local hopDb = not Config.Hop or (Config.Hop.Enable ~= false and Config.Hop.FindDarkbeard ~= false)
+				if
+					needDarkFrag
+					and (
+						hasTool("Fist of Darkness")
+						or (FindTargetInZone and FindTargetInZone("darkbeard"))
+						or (hopDb and (not skipCooling or not API.ApiTargetCooling("darkbeard")))
+					)
+				then
+					return "Dark Fragment"
 				end
-				if needDarkFrag and Modules.Darkbeard and Modules.Darkbeard.HasAvailableChest
-					and Modules.Darkbeard.HasAvailableChest() then
+				if needGuitar and invCount("Ectoplasm") < 250 then
+					return "Ectoplasm", routeMaterials.Ectoplasm
+				end
+				if not SS.Melees.Godhuman then
+					for _, item in { "Magma Ore", "Mystic Droplet" } do
+						local row = GodhumanMaterials[item]
+						if invCount(item) < row[1] then
+							return item, row
+						end
+					end
+				end
+				if
+					needDarkFrag
+					and Modules.Darkbeard
+					and Modules.Darkbeard.HasAvailableChest
+					and Modules.Darkbeard.HasAvailableChest()
+				then
 					return "Dark Fragment"
 				end
 			end
@@ -12814,7 +12879,15 @@ local function Main()
 			onCleanup(clearEatGuard)
 			local function tryEatFruit()
 				local targetKey = normalizeFruitKey(Config.EatFruit)
-				if targetKey == "" or eatBusy or not API.InventoryKnown or clk() < nextEatAt then
+				if
+					targetKey == ""
+					or eatBusy
+					or not API.InventoryKnown
+					or not Running()
+					or API.Paused
+					or API.HopInProgress
+					or clk() < nextEatAt
+				then
 					return false
 				end
 				if currentDfKey() == targetKey then
@@ -12845,30 +12918,37 @@ local function Main()
 							pcall(CommF, "LoadItem", storedKey)
 						end
 						local dl = clk() + 4
-						while Running() and not tool and clk() < dl do
+						while Running() and not API.Paused and not API.HopInProgress and not tool and clk() < dl do
 							tool = findPhysicalFruit(targetKey)
 							if not tool then
 								task.wait(0.15)
 							end
 						end
 					end
-					if not tool then
+					if not tool or not Running() or API.Paused or API.HopInProgress then
 						return
 					end
 					API.EatFruitBusy = tool.Name
 					if tool.Parent ~= char then
 						human:EquipTool(tool)
 						local dl = clk() + 2
-						while Running() and tool.Parent ~= char and clk() < dl do
+						while Running() and not API.Paused and not API.HopInProgress and tool.Parent ~= char and clk() < dl do
 							task.wait(0.1)
 						end
 					end
 					local eatRemote = tool:FindFirstChild("EatRemote", true) or char:FindFirstChild("EatRemote", true)
-					if eatRemote and eatRemote:IsA("RemoteFunction") then
+					if
+						Running()
+						and not API.Paused
+						and not API.HopInProgress
+						and LocalPlayer.Character == char
+						and eatRemote
+						and eatRemote:IsA("RemoteFunction")
+					then
 						SetMain("Eat Fruit | Eating " .. tostring(tool.Name))
 						pcall(eatRemote.InvokeServer, eatRemote)
 						local dl = clk() + 6
-						while Running() and currentDfKey() ~= targetKey and clk() < dl do
+						while Running() and not API.Paused and currentDfKey() ~= targetKey and clk() < dl do
 							task.wait(0.2)
 						end
 						refreshInv()
@@ -12920,6 +13000,9 @@ local function Main()
 			EngineTask.spawn(function()
 				while Running() do
 					EngineTask.wait(5)
+					if not Running() then
+						break
+					end
 					if
 						not API.Paused
 						and not API.HopInProgress
@@ -14435,7 +14518,7 @@ local function Main()
 		if not API.Paused and not API.HopInProgress then
 			local ok, issue = xpcall(function()
 				FinishBoot()
-				local urgent = KeyMustStay()
+				local urgent = KeyMustStay(true)
 					or (
 						SeaIndex == 3
 						and (
