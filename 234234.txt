@@ -548,9 +548,22 @@ local function Main()
 	}
 	Players = Services.Players
 	LocalPlayer = Players.LocalPlayer
-	Character = LocalPlayer.Character
-	Humanoid = Character:WaitForChild("Humanoid")
-	HumanoidRootPart = Character:WaitForChild("HumanoidRootPart")
+	Character = nil
+	Humanoid = nil
+	HumanoidRootPart = nil
+	repeat
+		Character = LocalPlayer.Character
+		if Character then
+			Humanoid = Character:WaitForChild("Humanoid", 5)
+			HumanoidRootPart = Character:WaitForChild("HumanoidRootPart", 5)
+		end
+		if not (Humanoid and HumanoidRootPart) and Running() then
+			task.wait(0.2)
+		end
+	until (Humanoid and HumanoidRootPart) or not Running()
+	if not Running() then
+		return
+	end
 	PlayerGui = LocalPlayer:WaitForChild("PlayerGui", 10)
 	Lighting = Services.Lighting
 	setmetatable(SS.Enemies, {
@@ -784,15 +797,19 @@ local function Main()
 		for _, W in backpack:GetChildren() do
 			MeleeCheck(W)
 		end
-		local W, oldPts = LocalPlayer.Data:WaitForChild("Points"), nil
-		SS.Connections.LocalPlayer.PointConnection = Track(W:GetPropertyChangedSignal("Value"):Connect(function()
-			local points = LocalPlayer.Data:WaitForChild("Points")
-			if oldPts == points.Value then
-				return
-			end
-			oldPts = points.Value
-			AddPoint()
-		end))
+		local dataFolder = LocalPlayer:FindFirstChild("Data") or LocalPlayer:WaitForChild("Data", 5)
+		local W, oldPts = dataFolder and dataFolder:WaitForChild("Points", 5), nil
+		if W then
+			SS.Connections.LocalPlayer.PointConnection = Track(W:GetPropertyChangedSignal("Value"):Connect(function()
+				local df = LocalPlayer:FindFirstChild("Data")
+				local points = df and df:WaitForChild("Points", 5)
+				if not points or oldPts == points.Value then
+					return
+				end
+				oldPts = points.Value
+				AddPoint()
+			end))
+		end
 	end
 	RegisterLocalPlayerEventsConnection(LocalPlayer)
 	Track(LocalPlayer.CharacterAdded:Connect(function(newCharacter)
@@ -2245,8 +2262,8 @@ local function Main()
 		if SeaIndex ~= 2 or SS.PlayerData.Level < 850 or SS.Backpack["Warrior Helmet"] then
 			return
 		end
-		local progress = CommF("BartiloQuestProgress")
-		if type(progress) ~= "table" then
+		local ok, progress = pcall(CommF, "BartiloQuestProgress")
+		if not ok or type(progress) ~= "table" then
 			return
 		end
 		local stage
@@ -2848,7 +2865,10 @@ local function Main()
 		end
 		if not FH.Trevor:Get("IsCompleted") and clk() >= (FH.Trevor:Get("NextCheck") or 0) then
 			FH.Trevor:Set("NextCheck", clk() + 15)
-			FH.Trevor:Set("IsCompleted", (CommF("TalkTrevor", "1") == 0))
+			local ok, status = pcall(CommF, "TalkTrevor", "1")
+			if ok then
+				FH.Trevor:Set("IsCompleted", (status == 0))
+			end
 		end
 		return not FH.Trevor:Get("IsCompleted") and k
 	end)
@@ -3035,7 +3055,9 @@ local function Main()
 			local purchased = Invoke(remote, { Context = "Purchase", BoxName = "ZiolesGacha" }) == true
 			if purchased then
 				task.wait(0.8)
-				Support.ClearSpinnerLocks(player)
+				if api.ActivityAllowed() and not (api.IsRaidBusy and api.IsRaidBusy()) and not api.MeleeBuying then
+					Support.ClearSpinnerLocks(player)
+				end
 			end
 			return purchased
 		end
@@ -5444,8 +5466,8 @@ local function Main()
 		if SS.PlayerData.Level < 700 or SeaIndex ~= 1 then
 			return
 		end
-		local k = CommF("DressrosaQuestProgress")
-		if type(k) ~= "table" then
+		local ok, k = pcall(CommF, "DressrosaQuestProgress")
+		if not ok or type(k) ~= "table" then
 			return
 		end
 		local Result
@@ -5632,7 +5654,7 @@ local function Main()
 			response = CommF(name == "Library Key" and "OpenLibrary" or "OpenRengoku")
 			if name == "Library Key" and response == true then
 				local door = libraryDoor()
-				local locked = door and door:FindFirstChild("PhoeyuDoor")
+				local locked = door and (door:FindFirstChild("PhoeyuDoor", true) or door:FindFirstChild("Keyhole", true))
 				if locked then
 					pcall(locked.Destroy, locked)
 				end
@@ -5754,9 +5776,11 @@ local function Main()
 		end
 		if clk() >= nextSea3Check then
 			nextSea3Check = clk() + 3
-			local state = CommF("ZQuestProgress", "Check")
-			sea3Stage = state == 0 and "encounter" or (state == 1 or state == 2) and "travel" or nil
-			API.NeedsDonSwan = not sea3Stage and FH.Trevor:Get("IsCompleted") == true
+			local ok, state = pcall(CommF, "ZQuestProgress", "Check")
+			if ok then
+				sea3Stage = state == 0 and "encounter" or (state == 1 or state == 2) and "travel" or nil
+				API.NeedsDonSwan = not sea3Stage and FH.Trevor:Get("IsCompleted") == true
+			end
 		end
 		return sea3Stage
 	end)
@@ -6505,6 +6529,7 @@ local function Main()
 			or not API.ActivityAllowed()
 			or API.CurrentTask == "MeleesController"
 			or API.MeleeBuying
+			or (API.IsRaidBusy and API.IsRaidBusy())
 			or API.RaidStarting and API.Raid and API.Raid.status == "buying chip"
 		then
 			return
@@ -7062,8 +7087,8 @@ local function Main()
 					pcall(CheckHakiPurchases)
 					pcall(RedeemAllCodes)
 				end
-				API.EndActivity()
 				RollRewards()
+				API.EndActivity()
 			end
 			task.wait(2)
 		end
@@ -7093,10 +7118,19 @@ local function Main()
 		if not API.InventoryKnown then
 			return
 		end
+		local firstName, firstRow
 		for name, row in localMaterials do
 			if invCount(name) < row[1] then
-				return name, row
+				if QuestForMobs(row[3]) then
+					return name, row
+				end
+				if not firstName then
+					firstName, firstRow = name, row
+				end
 			end
+		end
+		if firstName then
+			return firstName, firstRow
 		end
 		for name, row in GodhumanMaterials do
 			if invCount(name) < row[1] then
@@ -7162,7 +7196,7 @@ local function Main()
 		local name, row = API.MissingGodhumanMaterial()
 		if not name then
 			GodHumanFlag = false
-			return
+			return FarmLevelQuest()
 		end
 		if guideData.QuestData and guideData.QuestData.Info then
 			return FarmLevelQuest()
@@ -7179,6 +7213,7 @@ local function Main()
 		if selection then
 			return FarmLevelQuest(selection)
 		end
+		return FarmLevelQuest()
 	end
 	local haunted = { "Reborn Skeleton", "Living Zombie", "Demonic Soul", "Possessed Mummy", "Posessed Mummy" }
 	local bonesKey = "BonesFilling:" .. LocalPlayer.UserId
@@ -14676,8 +14711,12 @@ local function Main()
 			if checked[name] == nil then
 				local handler = FH[name]
 				local methods = handler and handler.Methods
-				local res = methods and methods.Refresh and methods.Refresh:Call()
-				checked[name] = res or false
+				local res = false
+				if methods and methods.Refresh then
+					local ok, value = pcall(methods.Refresh.Call, methods.Refresh)
+					res = ok and value or false
+				end
+				checked[name] = res
 			end
 			return checked[name]
 		end
