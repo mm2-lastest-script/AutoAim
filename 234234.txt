@@ -11129,7 +11129,7 @@ local function Main()
 			for _, row in HAKI_COLORS do
 				HAKI_BY_PAD[row.Pad] = row
 			end
-			local BARISTA_POS = Vector3.new(-5508, 335, -2446)
+			local BARISTA_POS = Vector3.new(-12460.028, 337.045, -7431.813)
 			local LegendaryHaki = {}
 			Modules.LegendaryHaki = LegendaryHaki
 			do
@@ -11468,14 +11468,24 @@ local function Main()
 							end
 						end
 						SetMain("Legendary Haki | Crafting " .. row.Name)
-						trySea3Portal(BARISTA_POS)
-						if not flyTo(BARISTA_POS, 12, 90) then
+						local baristaNpc = SS.NPCs.Barista
+							or (workspace:FindFirstChild("NPCs") and workspace.NPCs:FindFirstChild("Barista"))
+							or (RS:FindFirstChild("NPCs") and RS.NPCs:FindFirstChild("Barista"))
+						local baristaPos = (baristaNpc and baristaNpc:GetPivot().Position) or BARISTA_POS
+						local craftTarget = baristaPos + Vector3.new(0, 4, 3)
+						trySea3Portal(craftTarget)
+						if not flyTo(craftTarget, 12, clmp(CaculateDistance(craftTarget) / 150 + 40, 120, 260)) then
 							return
 						end
 						if juiceRF then
-							pcall(Invoke, juiceRF, { Context = "Craft", StorageName = row.Name })
-							task.wait(0.25)
-							pcall(Invoke, juiceRF, { Context = "FinishCraft", StorageName = row.Name })
+							local okCraft, craftRes = pcall(Invoke, juiceRF, { Context = "Craft", StorageName = row.Name })
+							if okCraft and craftRes then
+								task.wait(2.5)
+								pcall(Invoke, juiceRF, { Context = "FinishCraft", StorageName = row.Name })
+							else
+								task.wait(0.5)
+								pcall(Invoke, juiceRF, { Context = "FinishCraft", StorageName = row.Name })
+							end
 						end
 						task.wait(0.25)
 						refreshOwnedColors(true)
@@ -11633,18 +11643,48 @@ local function Main()
 							end
 							if LegendaryHaki.IsColorOwned(padInfo.row.ItemId) then
 								SetMain("rip_indra | Activating Pad " .. padInfo.row.Name)
-								if modRF then
-									pcall(modRF.InvokeServer, modRF, {
-										Type = "SetEquip",
-										ItemId = padInfo.row.ItemId,
-										IsEquipped = true,
-									})
-								end
-								pcall(CheckBuso)
-								trySea3Portal(padInfo.part.Position)
-								if flyTo(padInfo.part.Position, 8, 45) then
-									snapTouch(padInfo.part)
-									task.wait(0.25)
+								local padPos = padInfo.part.Position
+								trySea3Portal(padPos)
+								if flyTo(padPos + Vector3.new(0, 3, 0), 10, clmp(CaculateDistance(padPos) / 150 + 40, 120, 260)) then
+									if modRF then
+										pcall(modRF.InvokeServer, modRF, {
+											Type = "SetEquip",
+											ItemId = padInfo.row.ItemId,
+											IsEquipped = true,
+										})
+									end
+									pcall(CheckBuso)
+									local ch = LocalPlayer.Character
+									if ch and not ch:FindFirstChild("HasBuso") then
+										pcall(CommF, "Buso")
+									end
+									task.wait(0.35)
+									local touchFn = firetouchinterest or (getgenv and getgenv().firetouchinterest)
+									local lime = BrickColor.new("Lime green")
+									for _ = 1, 3 do
+										if not API.ActivityAllowed() or not padInfo.part.Parent then
+											break
+										end
+										local root = currentRoot()
+										if root then
+											if API.ClearMove then API.ClearMove(true) end
+											root.CFrame = padInfo.part.CFrame + Vector3.new(0, 2, 0)
+											root.AssemblyLinearVelocity = Vector3.zero
+											if type(touchFn) == "function" then
+												pcall(touchFn, root, padInfo.part, 0)
+												task.wait(0.2)
+												pcall(touchFn, root, padInfo.part, 1)
+											else
+												snapTouch(padInfo.part, 20)
+											end
+										end
+										task.wait(0.3)
+										local inner = padInfo.part:FindFirstChild("Part")
+										if (inner and inner:IsA("BasePart") and (inner.BrickColor == lime or (inner.Color.G >= 0.99 and inner.Color.R < 0.2 and inner.Color.B < 0.2)))
+											or padInfo.part.BrickColor == lime then
+											break
+										end
+									end
 									touchedAny = true
 								end
 							end
