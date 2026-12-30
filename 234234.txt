@@ -7287,19 +7287,27 @@ local function Main()
 			and not hasOwnedItem("Cursed Dual Katana")
 			and API.CdkEvilDone ~= true
 			and not hasTool("Hallow Essence")
-		return needTalon, needGuitar, needCdkHallow
+		local needExpRoll = LocalPlayer.Data.Level.Value < (MaxLevel or 2800)
+		return needTalon, needGuitar, needCdkHallow, needExpRoll
 	end
 	local function bonesReserve()
 		return needsGuitarMaterials() and 500 or 0
 	end
 	local function bonesTargetGoal()
-		local needTalon, needGuitar, needCdkHallow = bonesPurpose()
-		if not needTalon and not needGuitar and not needCdkHallow then
+		local needTalon, needGuitar, needCdkHallow, needExpRoll = bonesPurpose()
+		if not needTalon and not needGuitar and not needCdkHallow and not needExpRoll then
 			return 0, false
 		end
-		local wantRoll = needTalon or needCdkHallow
+		local wantRoll = needTalon or needCdkHallow or needExpRoll
 		local reserve = needGuitar and 500 or 0
-		if not wantRoll or clk() < rollsExhaustedUntil then
+		if not wantRoll then
+			return reserve, false
+		end
+		if needExpRoll then
+			local expGoal = LocalPlayer.Data.Level.Value >= 2025 and (tonumber(Config.BonesTarget) or 2500) or 1000
+			return mmax(reserve + 500, expGoal), true
+		end
+		if clk() < rollsExhaustedUntil then
 			return reserve, false
 		end
 		return reserve + 500, true
@@ -7311,8 +7319,10 @@ local function Main()
 			nextFill = false
 		elseif not wantRoll then
 			nextFill = count < goal
+		elseif filling == nil or filling == true then
+			nextFill = count < goal
 		else
-			nextFill = count < goal and (filling ~= false or count < bonesReserve() + 50)
+			nextFill = count < bonesReserve() + 50
 		end
 		if nextFill ~= filling then
 			filling = nextFill
@@ -7343,6 +7353,12 @@ local function Main()
 			and (not materialLock or materialLock.item == "Bones")
 			and hasHauntedQuest()
 		then
+			local expRem = mmax(0, (tonumber(LocalPlayer:GetAttribute("ExpBoost")) or 0) - (tick() - (tonumber(LocalPlayer:GetAttribute("ExpBoostTick")) or tick())))
+			local needTalon, needGuitar, needCdkHallow = bonesPurpose()
+			local mustFarmNow = needTalon or needCdkHallow or (needGuitar and invCount("Bones") < 500)
+			if expRem > 0 and not mustFarmNow then
+				return nil
+			end
 			return QuestForMobs(haunted)
 		end
 	end)
@@ -7361,23 +7377,32 @@ local function Main()
 			return
 		end
 		FarmLevelQuest(selection, function()
-			return not UpdateBonesFill(invCount("Bones"))
+			local expRem = mmax(0, (tonumber(LocalPlayer:GetAttribute("ExpBoost")) or 0) - (tick() - (tonumber(LocalPlayer:GetAttribute("ExpBoostTick")) or tick())))
+			local needTalon, needGuitar, needCdkHallow = bonesPurpose()
+			local mustFarmNow = needTalon or needCdkHallow or (needGuitar and invCount("Bones") < 500)
+			return not UpdateBonesFill(invCount("Bones")) or (expRem > 0 and not mustFarmNow)
 		end)
 	end)
 	function API.BonesRollReady()
 		if SeaIndex ~= 3 or LocalPlayer.Data.Level.Value < firstHauntedLevel or not API.InventoryKnown then
 			return false
 		end
-		local needTalon, _, needCdkHallow = bonesPurpose()
-		if not needTalon and not needCdkHallow then
+		local needTalon, _, needCdkHallow, needExpRoll = bonesPurpose()
+		if not needTalon and not needCdkHallow and not needExpRoll then
+			return false
+		end
+		if UpdateBonesFill(invCount("Bones")) then
 			return false
 		end
 		return clk() >= nextBoneCheck and invCount("Bones") >= bonesReserve() + 50
 	end
 	function API.RollBones()
-		local needTalon, _, needCdkHallow = bonesPurpose()
-		if not needTalon and not needCdkHallow then
+		local needTalon, _, needCdkHallow, needExpRoll = bonesPurpose()
+		if not needTalon and not needCdkHallow and not needExpRoll then
 			UpdateBonesFill(invCount("Bones"))
+			return
+		end
+		if UpdateBonesFill(invCount("Bones")) then
 			return
 		end
 		nextBoneCheck = clk() + 30
