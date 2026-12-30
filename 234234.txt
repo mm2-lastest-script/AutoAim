@@ -7278,11 +7278,15 @@ local function Main()
 	local nextBoneCheck = 0
 	local rollsExhaustedUntil = 0
 	local function bonesPurpose()
-		local needTalon = not IsFireEssenceGave and not hasOwnedItem("Dragon Talon")
+		local needTalon = not IsFireEssenceGave
+			and not hasOwnedItem("Dragon Talon")
+			and not hasTool("Fire Essence")
 		local needGuitar = needsGuitarMaterials()
-		local needCdkHallow = (not Config.Items or Config.Items.CursedDualKatana ~= false)
+		local needCdkHallow = API.CdkNeedHallow == true
+			and (not Config.Items or Config.Items.CursedDualKatana ~= false)
 			and not hasOwnedItem("Cursed Dual Katana")
 			and API.CdkEvilDone ~= true
+			and not hasTool("Hallow Essence")
 		return needTalon, needGuitar, needCdkHallow
 	end
 	local function bonesReserve()
@@ -7381,11 +7385,14 @@ local function Main()
 		local count = tonumber(stock)
 		local remaining = tonumber(state)
 		if remaining == 0 then
-			local hours, minutes
+			local delay = 300
 			if type(message) == "string" then
-				hours, minutes = message:match("^(%d+):(%d%d)$")
+				local p1, p2 = message:match("(%d+):(%d+)")
+				local n1, n2 = tonumber(p1), tonumber(p2)
+				if n1 and n2 then
+					delay = clmp(n1 <= 2 and (n1 * 3600 + n2 * 60) or (n1 * 60 + n2), 60, 7200)
+				end
 			end
-			local delay = hours and mmax(30, tonumber(hours) * 3600 + tonumber(minutes) * 60) or 60
 			nextBoneCheck = clk() + delay
 			rollsExhaustedUntil = nextBoneCheck
 			local held = invCount("Bones")
@@ -12634,9 +12641,11 @@ local function Main()
 			end
 			function CDK.Refresh()
 				if SeaIndex ~= 3 or hasOwnedItem("Cursed Dual Katana") then
+					API.CdkNeedHallow = false
 					return nil
 				end
 				if not hasOwnedItem("Yama") or not hasOwnedItem("Tushita") then
+					API.CdkNeedHallow = false
 					return nil
 				end
 				if isInsideDimension("Hell Dimension") then
@@ -12646,6 +12655,7 @@ local function Main()
 					return { "dimension", "Heavenly Dimension" }
 				end
 				local prog = getProgress(false)
+				API.CdkNeedHallow = (prog ~= nil and prog.Finished ~= true and prog.Evil == -5)
 				if not prog or prog.Finished == true then
 					return nil
 				end
