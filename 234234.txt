@@ -9433,7 +9433,7 @@ local function Main()
 			darkbeard = { sea = 2, pre = Vector3.new(5670.2, 35, -6011.4), spawn = "IceCastle",
 				zone = Vector3.new(3777.6, 24.5, -3545.2), names = { "Darkbeard" }, radius = 650 },
 			tyrantoftheskies = { sea = 3, pre = Vector3.new(-16269, 23, 1371), region = "Tyrant of the Skies",
-				names = { "Tyrant of the Skies" }, radius = 900 },
+				zone = Vector3.new(-16200, 350, 1050), names = { "Tyrant of the Skies" }, radius = 900 },
 			cakeprince = { sea = 3, pre = Vector3.new(-2098.97, 76.39, -12128.36), spawn = "Loaf",
 				zone = Vector3.new(-2089.87, 4535.125, -14800.01), names = { "Cake Prince" }, radius = 1300, mirror = true },
 			doughking = { sea = 3, pre = Vector3.new(-2098.97, 76.39, -12128.36), spawn = "Loaf",
@@ -9456,7 +9456,7 @@ local function Main()
 		local function zonePosition(entry)
 			local regions = entry.region and SS.MobRegions[entry.region]
 			local point = regions and regions[1]
-			if entry.region and not point then return nil end
+			if entry.region and not point and not entry.zone then return nil end
 			return point and (typeof(point) == "Vector3" and point or point.Position) or entry.zone or entry.pre
 		end
 		local function findTrevorDrop()
@@ -9501,9 +9501,13 @@ local function Main()
 					if entry.mirror then inZone = entry.contains and entry.contains(pos) end
 					if target == "elite" then
 						local regions = SS.MobRegions[name]
-						for _, point in regions or {} do
-							local pos = typeof(point) == "Vector3" and point or point.Position
-							if (mob.HumanoidRootPart.Position - pos).Magnitude <= 650 then inZone = true; break end
+						if not regions or #regions == 0 then
+							inZone = true
+						else
+							for _, point in regions do
+								local pos = typeof(point) == "Vector3" and point or point.Position
+								if (mob.HumanoidRootPart.Position - pos).Magnitude <= 650 then inZone = true; break end
+							end
 						end
 					end
 					if inZone and ((entry.names and tfind(entry.names, name))
@@ -9536,7 +9540,8 @@ local function Main()
 			end
 			if SeaIndex == 3 then trySea3Portal(pos) end
 			SetMain("API Hop | Preparing " .. tostring(target))
-			if not flyTo(pos, 40, 95) then
+			local flightTimeout = clmp(CaculateDistance(pos) / 160 + 30, 95, 240)
+			if not flyTo(pos, 40, flightTimeout) then
 				return false
 			end
 			pcall(setSpawnNear, pos, entry.spawn)
@@ -9571,15 +9576,19 @@ local function Main()
 				return "absent"
 			end
 			local epoch, character = API.ActivityEpoch, LocalPlayer.Character
-			if not zonePosition(entry) then return "unknown" end
+			local zPos = zonePosition(entry)
+			if not zPos then return "unknown" end
 			if entry.mirror then
 				local bosses = Modules.Sea3BossesAndWeapons
 				if not bosses or not bosses.EnterDoughRoom or not bosses.EnterDoughRoom() then return "unknown" end
-			elseif not flyTo(zonePosition(entry), 80, 95) then
-				return "unknown"
+			else
+				if SeaIndex == 3 then trySea3Portal(zPos) end
+				SetMain("API Hop | Verifying " .. tostring(target))
+				local flightTimeout = clmp(CaculateDistance(zPos) / 160 + 30, 95, 240)
+				if not flyTo(zPos, 80, flightTimeout) then return "unknown" end
 			end
 			if API.ClearMove then API.ClearMove(true) end
-			local center, settled = zonePosition(entry), clk()
+			local center, settled = zPos, clk()
 			local deadline = settled + 3
 			repeat
 				if not API.ActivityAllowed() or epoch ~= API.ActivityEpoch or character ~= LocalPlayer.Character then
@@ -14910,7 +14919,7 @@ local function Main()
 			end
 			API.LockedTask = nil
 		end
-		if API.QuestApproach and not ReadyEvent(nil, evalRefresh) and not PreviousHeroReady() then
+		if API.QuestApproach and not ReadyEvent(nil, evalRefresh) and not PreviousHeroReady() and not evalRefresh("RaidController") then
 			local owner = API.QuestApproach.owner or "LevelFarm"
 			API.BeginActivity(owner)
 			FH[owner].Methods.Start:Call(4)
