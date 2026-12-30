@@ -6598,6 +6598,8 @@ local function Main()
 			if
 				message:find("pirates are raiding castle", 1, true)
 				or message:find("pirates have been spotted approaching", 1, true)
+				or message:find("lũ hải tặc đang tập kích", 1, true)
+				or message:find("hải tặc đã được phát hiện đến gần lâu đài", 1, true)
 			then
 				expires = clk() + 120
 				emptySince = nil
@@ -6606,7 +6608,9 @@ local function Main()
 				and (
 					message:find("pirates have stopped raiding", 1, true)
 					or message:find("pirates have been defeated", 1, true)
-					or message:find("for dealing the final blow", 1, true)
+					or message:find("lũ hải tặc đã dừng cuộc tập kích", 1, true)
+					or message:find("dealing the final blow", 1, true)
+					or message:find("đã kết liễu bằng đòn chí mạng", 1, true)
 				)
 			then
 				finish("end notice")
@@ -8998,7 +9002,7 @@ local function Main()
 					invalidateRaidSummon()
 					return
 				end
-				if CaculateDistance(summonPart.Position) > 35 then
+				if CaculateDistance(summonPart.Position) > 25 then
 					SetMain("Auto Raid - Approaching Summon Button")
 					TweenController.Create(summonPart.CFrame + Vector3.new(0, 8, 0))
 					return
@@ -12168,9 +12172,9 @@ local function Main()
 						return
 					end
 					local msg = slower(label.Text:gsub("<[^>]+>", ""))
-					if msg:find("torch", 1, true) then
+					if msg:find("torch", 1, true) or msg:find("thắp sáng các ngọn đuốc", 1, true) then
 						torchEnabledTime = clk()
-					elseif msg:find("scroll reacts", 1, true) or msg:find("alucard", 1, true) then
+					elseif msg:find("scroll reacts", 1, true) or msg:find("alucard", 1, true) or msg:find("cuộn giấy phản ứng", 1, true) then
 						doneCdkTick = clk()
 					end
 				end
