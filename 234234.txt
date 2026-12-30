@@ -378,6 +378,7 @@ end
 function API.ActivityAllowed()
 	local owner = activityOwners[coroutine.running()]
 	return Running() and not API.Paused and not API.HopInProgress and (owner == nil or owner == API.ActivityEpoch)
+		and (coroutine.running() ~= API.ForegroundThread or not API.ShouldYieldForEvent or not API.ShouldYieldForEvent(API.CurrentTask))
 end
 function API.EndActivity()
 	activityOwners[coroutine.running()] = nil
@@ -1854,6 +1855,7 @@ local function Main()
 				local attackSecs, lastSec = 0, os.time()
 				local replicaDeadline = clk() + 18
 				while task.wait() do
+					if ShouldYieldForEvent and ShouldYieldForEvent(API.CurrentTask) then return end
 					if _G.Stop or API.Paused or not Running() then
 						return
 					end
@@ -2662,22 +2664,19 @@ local function Main()
 			local needFractal = Config.AutoSpawnDoughKing ~= false
 				and Config.Items.MirrorFractal ~= false
 				and not API.HasOwnedItem("Mirror Fractal")
-			if
-				needIndraOrTushita
-				and API.Modules
-				and API.Modules.Sea3BossesAndWeapons
-				and API.Modules.Sea3BossesAndWeapons.TrySummonRipIndra
-			then
-				local indraRes = API.Modules.Sea3BossesAndWeapons.TrySummonRipIndra()
-				if indraRes == true or indraRes == "pending" then
-					return
-				end
-				if not needFractal then
-					API.NextIndraPadCheckAt = clk() + 15
-					return
-				end
-			end
 			if not needFractal then
+				if needIndraOrTushita and clk() >= (API.NextIndraPadCheckAt or 0)
+					and API.Modules and API.Modules.Sea3BossesAndWeapons then
+					local epoch, character = API.ActivityEpoch, LocalPlayer.Character
+					local bag = LocalPlayer:FindFirstChild("Backpack")
+					local chalice = character and character:FindFirstChild("God's Chalice") or bag and bag:FindFirstChild("God's Chalice")
+					local ok, indraRes = pcall(API.Modules.Sea3BossesAndWeapons.TrySummonRipIndra)
+					if ok and (indraRes == true or indraRes == "pending") then return end
+					API.NextIndraPadCheckAt = clk() + 15
+					if ok and indraRes == false and API.TryResetUnusableChalice then
+						API.TryResetUnusableChalice(indraRes, epoch, character, chalice)
+					end
+				end
 				return
 			end
 			local cocoa = (API.InventoryCount and API.InventoryCount("Conjured Cocoa")) or 0
@@ -5573,6 +5572,12 @@ local function Main()
 			end
 		end
 	end
+	function API.NeedsGodsChalice()
+		return Config.AutoSpawnDoughKing ~= false and Config.Items.MirrorFractal ~= false and not hasOwnedItem("Mirror Fractal")
+			or Config.AutoSpawnRipIndra ~= false and (
+				Config.Items.ValkyrieHelm ~= false and not hasOwnedItem("Valkyrie Helm")
+				or Config.Items.Tushita ~= false and LocalPlayer.Data.Level.Value >= 2000 and not hasOwnedItem("Tushita"))
+	end
 	local function KeyMustStay(ignoreHallow)
 		local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
 		local char = LocalPlayer.Character
@@ -5590,6 +5595,7 @@ local function Main()
 		do
 			if
 				(not ignoreHallow or name ~= "Hallow Essence")
+				and (name ~= "God's Chalice" or API.NeedsGodsChalice())
 				and (backpack and backpack:FindFirstChild(name) or char and char:FindFirstChild(name))
 				and not (API.ProgressKeys[name] and API.ProgressKeys[name].confirmed)
 			then
@@ -6288,9 +6294,6 @@ local function Main()
 			return
 		end
 		alternateCamp = nil
-		if API.TryPassiveBerry and API.TryPassiveBerry() then
-			return
-		end
 		if clk() < nextQuestClaim then
 			return
 		end
@@ -6475,6 +6478,8 @@ local function Main()
 					end
 					attempt = { count = count, retryAt = clk() + 60 }
 					storeAttempts[tool] = attempt
+					if not API.ActivityAllowed() or API.LockedTask or API.ActiveArrivalTask and API.ActiveArrivalTask()
+						or API.RaidBusyReadOnly and API.RaidBusyReadOnly() or API.MeleeBuying or API.RewardRollBusy or API.EatFruitBusy then return end
 					local response = CommF("StoreFruit", original, tool)
 					local bp = LocalPlayer:FindFirstChild("Backpack")
 					local ch = LocalPlayer.Character
@@ -6510,19 +6515,14 @@ local function Main()
 			end
 		end
 	end
-	local function supportReady()
-		return not fruitBusy and StoreFruit(true)
-	end
-	FH.SupportPriority:Register()
-	FH.SupportPriority:RegisterMethod("Refresh", supportReady)
-	FH.SupportPriority:RegisterMethod("Start", function()
-		if fruitBusy then
-			return
-		end
+	function API.StoreFruitWhenIdle()
+		if fruitBusy or not API.ActivityAllowed() or API.LockedTask
+			or API.ActiveArrivalTask and API.ActiveArrivalTask() or API.QuestApproach or API.FruitApproach
+			or API.IsRaidBusy and API.IsRaidBusy() or API.MeleeBuying or API.RewardRollBusy or API.EatFruitBusy then return end
 		fruitBusy = true
 		pcall(StoreFruit)
 		fruitBusy = false
-	end)
+	end
 	local function RollRewards()
 		if
 			not API.BootComplete
@@ -6589,6 +6589,7 @@ local function Main()
 		local function finish(reason)
 			expires = 0
 			emptySince = nil
+			if API.LockedTask == "PirateRaid" then API.LockedTask = nil end
 		end
 		local function notice(label)
 			if not label:IsA("TextLabel") or label.Name ~= "Notification" then
@@ -6649,8 +6650,9 @@ local function Main()
 			end
 			return true
 		end)
-		raid:RegisterMethod("Start", function()
-			if not raid.Methods.Refresh:Call() then
+		raid:RegisterMethod("Start", function(activeOwner)
+			activeOwner = type(activeOwner) == "string" and activeOwner or API.CurrentTask or "PirateRaid"
+			if ShouldYieldForEvent(activeOwner) or not raid.Methods.Refresh:Call() then
 				return
 			end
 			if CaculateDistance(center) > 500 then
@@ -6662,14 +6664,14 @@ local function Main()
 				if eligible(mob) then
 					emptySince = nil
 					CombatController.Attack(mob, nil, nil, function()
-						return expires == 0 or clk() >= expires or not eligible(mob)
+						return expires == 0 or clk() >= expires or not eligible(mob) or ShouldYieldForEvent(activeOwner)
 					end)
 					return
 				end
 			end
 			TweenController.Create(center)
 			emptySince = emptySince or clk()
-			if clk() - emptySince >= 25 then
+			if clk() - emptySince >= 8 then
 				finish("no targets at Castle")
 			end
 		end)
@@ -6947,103 +6949,66 @@ local function Main()
 			API.RequestHop("boss key")
 		end
 	end)
-	local eventOrder = {
-		"FactoryEvent",
-		"Sea3OpportunisticBoss",
-		"SoulGuitarOpportunistic",
-		"PirateRaid",
-		"ElectroQuest",
-		"CollectDrops",
-		"SupportPriority",
+	API.TaskTiers = {
+		UtillyItemsActivitation = 1,
+		Saber = 3, SecondSeaPuzzle = 3, ColosseumPuzzle = 3, Trevor = 3,
+		Sea2BacktrackFarm = 3, ThirdSeaPuzzle = 3, FactoryEvent = 3,
+		Sea3OpportunisticBoss = 3, SoulGuitarOpportunistic = 3,
+		BossKeyHunt = 4, RaidController = 4, EliteHunterController = 4, PirateRaid = 4,
+		ElectroQuest = 4, CollectDrops = 4, SoulGuitar = 4,
+		SwordMasteryAndCDK = 4, EndGameBossAndV4 = 4,
+		LegendaryHaki = 5, BonesStock = 5, LevelFarm = 5, MeleesController = 5,
 	}
-	local function ReadyEvent(before, check)
-		for _, name in eventOrder do
-			if name == before then
-				break
-			end
-			if check then
-				if check(name) then
-					return name
-				end
-			elseif FH[name].Methods.Refresh:Call() then
-				return name
-			end
+	API.ReadyTasks = {}
+	function API.TaskOwner(name)
+		return name == "SoulGuitarOpportunistic" and "SoulGuitar" or name
+	end
+	function API.RaidBusyReadOnly()
+		local state = API.Raid
+		return API.RaidActive == true or API.RaidStarting == true
+			or (state and (state.awaitingExit == true or state.recovery and state.recovery.pending == true))
+			or LocalPlayer:GetAttribute("IslandRaiding") == true and not (state and state.abortedNativeGhost)
+	end
+	function API.EffectiveTaskTier(name, ready)
+		local owner = API.TaskOwner(name)
+		if owner == "RaidController" and API.RaidBusyReadOnly() then return 0 end
+		if owner == "SwordMasteryAndCDK" and API.IsInCdkDimension and API.IsInCdkDimension() then return 0 end
+		if name == "UtillyItemsActivitation" then return 1 end
+		if API.ActiveArrivalTask and owner == API.TaskOwner(API.ActiveArrivalTask()) and owner ~= nil then return 2 end
+		if name == "SoulGuitar" and API.ReadyTasks.SoulGuitarOpportunistic then return 3 end
+		if name == "SwordMasteryAndCDK" then
+			return type(ready) == "table" and ready.mode == "mastery" and 5 or 4
 		end
+		if name == "LegendaryHaki" then
+			return type(ready) == "table" and (ready.kind == "berry_local" or ready.kind == "craft"
+				or ready.kind == "buy_recipe" or ready.kind == "hop_berries" or ready.kind == "hop_dealer") and 4 or 5
+		end
+		return API.TaskTiers[name] or 5
 	end
 	TasksOrder = {
-		"UtillyItemsActivitation",
-		"Saber",
-		"SecondSeaPuzzle",
-		"ColosseumPuzzle",
-		"Trevor",
-		"Sea2BacktrackFarm",
-		"ThirdSeaPuzzle",
+		"UtillyItemsActivitation", "Saber", "SecondSeaPuzzle", "ColosseumPuzzle", "Trevor",
+		"Sea2BacktrackFarm", "ThirdSeaPuzzle", "FactoryEvent", "Sea3OpportunisticBoss", "SoulGuitarOpportunistic",
+		"BossKeyHunt", "RaidController", "LegendaryHaki", "EliteHunterController", "PirateRaid", "ElectroQuest",
+		"CollectDrops", "SoulGuitar", "SwordMasteryAndCDK", "EndGameBossAndV4", "LevelFarm",
 	}
-	for _, name in eventOrder do
-		tins(TasksOrder, name)
-	end
-	for _, name in
-		{
-			"BossKeyHunt",
-			"RaidController",
-			"EliteHunterController",
-			"SoulGuitar",
-			"SwordMasteryAndCDK",
-			"EndGameBossAndV4",
-			"LevelFarm",
-		}
-	do
-		tins(TasksOrder, name)
-	end
 	function ShouldYieldForEvent(active)
-		if API.HopInProgress then
+		if API.HopInProgress then return true end
+		active = API.TaskOwner(active)
+		if API.RaidBusyReadOnly() then return active ~= "RaidController" end
+		if API.IsInCdkDimension and API.IsInCdkDimension() then return active ~= "SwordMasteryAndCDK" end
+		local tier = API.EffectiveTaskTier(active, API.ReadyTasks[active])
+		local arrival = API.ActiveArrivalTask and API.ActiveArrivalTask()
+		if arrival and API.TaskOwner(arrival) ~= active and 2 < tier then return true end
+		local incumbent = API.TaskOwner(API.LockedTask)
+		if incumbent and incumbent ~= active and API.EffectiveTaskTier(incumbent, API.ReadyTasks[incumbent]) <= tier then
 			return true
 		end
-		if API.IsRaidBusy and API.IsRaidBusy() then
-			return active ~= "RaidController"
+		for name, ready in API.ReadyTasks do
+			if ready and API.TaskOwner(name) ~= active and API.EffectiveTaskTier(name, ready) < tier then return true end
 		end
-		if
-			API.LockedTask
-			and API.LockedTask ~= "UtillyItemsActivitation"
-			and API.LockedTask ~= "RaidController"
-			and not API.InCdkDimension
-			and FH.UtillyItemsActivitation.Methods.Refresh:Call()
-		then
-			API.LockedTask = nil
-		end
-		if API.LockedTask then
-			return API.LockedTask ~= active
-		end
-		if ReadyEvent(active) then
-			return true
-		end
-		local needFractal = Config.Items.MirrorFractal ~= false
-			and not (API.HasOwnedItem and API.HasOwnedItem("Mirror Fractal"))
-		local needIndra = (
-			Config.Items.ValkyrieHelm ~= false and not (API.HasOwnedItem and API.HasOwnedItem("Valkyrie Helm"))
-		)
-			or (
-				Config.Items.Tushita ~= false
-				and LocalPlayer.Data.Level.Value >= 2000
-				and not (API.HasOwnedItem and API.HasOwnedItem("Tushita"))
-			)
-		local hasUrgentUtil = PendingProgressKey() ~= nil
-			or (SeaIndex == 2 and SS.Tools["Fist of Darkness"] ~= nil)
-			or (
-				SeaIndex == 3
-				and (
-					(needFractal and SS.Tools["Sweet Chalice"] ~= nil)
-					or (
-						SS.Tools["God's Chalice"] ~= nil
-						and (needFractal or (needIndra and clk() >= (API.NextIndraPadCheckAt or 0)))
-					)
-				)
-			)
-		return active ~= "UtillyItemsActivitation"
-			and active ~= "ElectroQuest"
-			and not tfind(eventOrder, active)
-			and hasUrgentUtil
+		return false
 	end
+	API.ShouldYieldForEvent = ShouldYieldForEvent
 	local function ReleaseFarm(reason)
 		alternateCamp = nil
 		API.AllowUnderground = nil
@@ -7105,6 +7070,7 @@ local function Main()
 					pcall(CheckHakiPurchases)
 					pcall(RedeemAllCodes)
 				end
+				API.StoreFruitWhenIdle()
 				RollRewards()
 				API.EndActivity()
 			end
@@ -7457,8 +7423,10 @@ local function Main()
 			then
 				error(blocked, 0)
 			end
-			CurrentTask = API.LockedTask == "UtillyItemsActivitation" and "UtillyItemsActivitation" or "MeleesController"
+			CurrentTask = (API.CurrentTask == "UtillyItemsActivitation" or API.LockedTask == "UtillyItemsActivitation")
+				and "UtillyItemsActivitation" or "MeleesController"
 			API.BeginActivity(CurrentTask)
+			API.MeleeActionSerial = (API.MeleeActionSerial or 0) + 1
 		end
 		local function receipt(name)
 			local display = meleeDisplay[name] or name
@@ -7520,7 +7488,7 @@ local function Main()
 			end
 			local streamedAt
 			local deadline = clk() + 150
-			while allowed(epoch, character) and clk() < deadline do
+			while allowed(epoch, character) and not ShouldYieldForEvent(API.CurrentTask) and clk() < deadline do
 				local npc = localTeacher(teacher)
 				local pivot = npc and npc:GetPivot()
 				local distance = pivot and CaculateDistance(pivot)
@@ -7785,15 +7753,14 @@ local function Main()
 				end
 			end
 			API.BindActivity()
+			local serial = API.MeleeActionSerial
 			local ok, result
 			if equip then
 				ok, result = asOwner(BuyMelee, equip)
 			else
 				ok, result = asOwner(previousStart)
 			end
-			if ok then
-				return result
-			end
+			return API.MeleeActionSerial ~= serial
 		end)
 		local function tryUnlockedMelee(name, requirement)
 			local data = LocalPlayer.Data
@@ -8058,8 +8025,8 @@ local function Main()
 			then
 				total += 5000
 			end
-			local haki = API.MissingHakiFragmentsCost
-			if type(haki) == "number" and haki >= 0 and haki < mhug then total += haki end
+			local haki = API.Modules and API.Modules.LegendaryHaki
+			if haki and haki.AllBerriesReady() == true then total += haki.MissingCost() end
 			return total
 		end
 		local function setBatch(active, status)
@@ -8151,6 +8118,8 @@ local function Main()
 						and not (API.HasOwnedItem and API.HasOwnedItem("Skull Guitar")) then
 						need = mmax(need, 5000)
 					end
+					local haki = API.Modules and API.Modules.LegendaryHaki
+					if haki and haki.AllBerriesReady() == true then need = mmax(need, haki.MissingCost()) end
 					needed = mmin(needed, need)
 				end
 			end
@@ -9236,7 +9205,9 @@ local function Main()
 						return
 					end
 					if codeReady(code) then
-						SetMain("Code Redemption | " .. code)
+						if not API.CurrentTask and not API.LockedTask and not (API.ActiveArrivalTask and API.ActiveArrivalTask()) then
+							SetMain("Code Redemption | " .. code)
+						end
 						local ok, response, extra = pcall(Invoke, Remotes.Redeem, code)
 						local message = type(response) == "string" and response or type(extra) == "string" and extra or ""
 						local text = slower(message)
@@ -9363,8 +9334,13 @@ local function Main()
 		local function flyTo(pos, distLimit, timeoutSec, abortFn)
 			local limit = distLimit or 12
 			local deadline = clk() + (timeoutSec or 90)
-			while API.ActivityAllowed() and clk() < deadline do
-				if abortFn and abortFn() then
+			local epoch, character = API.ActivityEpoch, LocalPlayer.Character
+			local intent = Modules.ApiHop and Modules.ApiHop.ArrivalIntent
+			if intent and intent.owner == API.CurrentTask and intent.epoch == epoch and intent.character == character then
+				intent.deadline = mmax(intent.deadline or 0, deadline + 5)
+			end
+			while API.ActivityAllowed() and epoch == API.ActivityEpoch and character == LocalPlayer.Character and clk() < deadline do
+				if ShouldYieldForEvent(API.CurrentTask) or abortFn and abortFn() then
 					return false
 				end
 				if CaculateDistance(pos) <= limit then
@@ -9373,7 +9349,8 @@ local function Main()
 				TweenController.Create(pos)
 				task.wait(0.08)
 			end
-			return API.ActivityAllowed() and CaculateDistance(pos) <= limit
+			return API.ActivityAllowed() and epoch == API.ActivityEpoch and character == LocalPlayer.Character
+				and not ShouldYieldForEvent(API.CurrentTask) and CaculateDistance(pos) <= limit
 		end
 		local function nearestTeamSpawn(nearPos, fallback)
 			local world = workspace:FindFirstChild("_WorldOrigin")
@@ -9546,6 +9523,38 @@ local function Main()
 			end
 		end
 		API.FindTargetInZone = FindTargetInZone
+		function API.ActiveArrivalTask()
+			local hop = Modules.ApiHop
+			local intent = hop and hop.ArrivalIntent
+			if type(intent) ~= "table" or not ZONE_VERIFY[intent.target] or not API.TaskTiers[intent.owner]
+				or intent.placeId ~= game.PlaceId or type(intent.at) ~= "number" or os.time() < intent.at then return nil end
+			if API.InventoryKnown then
+				local target = intent.target
+				if target == "elite" and (Config.Items.Yama == false or hasOwnedItem("Yama"))
+					or target == "doughking" and (Config.Items.MirrorFractal == false or hasOwnedItem("Mirror Fractal"))
+					or target == "fullmoon" and (Config.Items.SoulGuitar == false or hasOwnedItem("Skull Guitar"))
+					or (target == "hakilegend" or target == "berries") and Modules.LegendaryHaki
+						and Modules.LegendaryHaki.ColorsCompleteReadOnly() then return nil end
+			end
+			local entry = ZONE_VERIFY[intent.target]
+			if entry.sea ~= 0 and entry.sea ~= SeaIndex then return nil end
+			if intent.epoch == API.ActivityEpoch and intent.character == LocalPlayer.Character
+				and type(intent.deadline) == "number" and clk() < intent.deadline then return intent.owner end
+			return os.time() - intent.at <= 120 and intent.owner or nil
+		end
+		function API.ClearArrivalIntent(target, owner)
+			if not owner then return false end
+			local hop = Modules.ApiHop
+			local intent = hop and hop.ArrivalIntent
+			if not intent or intent.owner ~= owner or target and intent.target ~= target then return false end
+			hop.ArrivalIntent = nil
+			local stored = Storage:Get("ApiHopArrival")
+			if type(stored) == "table" and stored.owner == owner and stored.target == intent.target and stored.at == intent.at then
+				Storage:Set("ApiHopArrival", nil)
+				Storage:Save()
+			end
+			return true
+		end
 		local function PrepareApiTarget(target)
 			local entry = ZONE_VERIFY[target]
 			if not entry or entry.sea ~= 0 and entry.sea ~= SeaIndex or not API.ActivityAllowed() then return false end
@@ -9601,6 +9610,7 @@ local function Main()
 			if live then return "present", live end
 			if target == "fruits" or target == "hakilegend" or target == "berries" then return "unknown" end
 			if verifiedAbsentJob[target] == game.JobId then
+				API.ClearArrivalIntent(target, API.CurrentTask)
 				return "absent"
 			end
 			local epoch, character = API.ActivityEpoch, LocalPlayer.Character
@@ -9629,10 +9639,12 @@ local function Main()
 				if clk() - settled >= 1.5 then
 					if target == "fullmoon" and Lighting:FindFirstChildOfClass("Sky") then
 						verifiedAbsentJob[target] = game.JobId
+						API.ClearArrivalIntent(target, API.CurrentTask)
 						return "absent"
 					end
 					if target ~= "elite" and zoneGeometry(target, center) then
 						verifiedAbsentJob[target] = game.JobId
+						API.ClearArrivalIntent(target, API.CurrentTask)
 						return "absent"
 					end
 				end
@@ -9650,13 +9662,16 @@ local function Main()
 				and FindTargetInZone(target) == nil
 		end
 		function API.HuntApiTarget(target)
+			local epoch, owner = API.ActivityEpoch, API.CurrentTask
 			local function fail(why)
 				if why == "attempts_exhausted" then
 					huntBackoff[target] = clk() + (target == "darkbeard" and 15 or 180)
 				elseif why ~= "cooldown" then
 					huntBackoff[target] = clk() + 3
 				end
-				if (target ~= "darkbeard" or why == "cooldown" or why == "attempts_exhausted") and API.LockedTask and API.LockedTask == API.CurrentTask then
+				if epoch == API.ActivityEpoch and owner == API.CurrentTask then API.ClearArrivalIntent(target, owner) end
+				if epoch == API.ActivityEpoch and owner == API.CurrentTask
+					and (target ~= "darkbeard" or why == "cooldown" or why == "attempts_exhausted") and API.LockedTask == owner then
 					API.LockedTask = nil
 				end
 				API.Metrics.ApiHop = {
@@ -9671,7 +9686,7 @@ local function Main()
 				or ShouldYieldForEvent and ShouldYieldForEvent(API.CurrentTask) then
 				return fail("cancelled")
 			end
-			if API.ApiTargetCooling(target) then return false, "cooldown" end
+			if API.ApiTargetCooling(target) then return fail("cooldown") end
 			local state, entity = VerifyTargetZone(target)
 			if state == "present" then
 				huntBackoff[target] = nil
@@ -9697,8 +9712,8 @@ local function Main()
 			}
 			local intent = Storage:Get("ApiHopArrival")
 			if type(intent) == "table" and ZONE_VERIFY[intent.target] and intent.placeId == game.PlaceId
-				and type(intent.at) == "number" and os.time() >= intent.at and os.time() - intent.at <= 120 then
-				ApiHop.ArrivalIntent = { target = intent.target, placeId = intent.placeId, at = intent.at }
+				and API.TaskTiers[intent.owner] and type(intent.at) == "number" and os.time() >= intent.at and os.time() - intent.at <= 120 then
+				ApiHop.ArrivalIntent = { target = intent.target, owner = intent.owner, placeId = intent.placeId, at = intent.at }
 			end
 			local decodeJobId
 			do
@@ -10111,6 +10126,7 @@ local function Main()
 				local conn, arrivalConn, teleportWorker
 				local function releaseCaller()
 					if epoch == API.ActivityEpoch and API.CurrentTask == owner then
+						API.ClearArrivalIntent(target, owner)
 						if API.LockedTask == owner then API.LockedTask = nil end
 						if approach and approach.owner == owner and API.QuestApproach == approach then API.QuestApproach = nil end
 						if owner == "CollectDrops" and API.FruitApproach == fruitApproach then API.FruitApproach = nil end
@@ -10206,7 +10222,9 @@ local function Main()
 										end
 									end
 								end))
-								Storage:Set("ApiHopArrival", { target = target, placeId = game.PlaceId, at = os.time() })
+								API.ClearArrivalIntent(nil, self.ArrivalIntent and self.ArrivalIntent.owner)
+								self.ArrivalIntent = { target = target, owner = owner, placeId = row.placeId, at = os.time() }
+								Storage:Set("ApiHopArrival", self.ArrivalIntent)
 								Storage:Save()
 								if not allowed(epoch, character) or serverNow() >= row.allocationExpiresAt then
 									safeDisc(arrivalConn)
@@ -10289,8 +10307,7 @@ local function Main()
 				self.Busy, API.HopInProgress = false, false
 				if API.Phase == "hopping" then API.Phase = "running" end
 				if not ok or not hopped then
-					Storage:Set("ApiHopArrival", nil)
-					Storage:Save()
+					if epoch == API.ActivityEpoch and owner == API.CurrentTask then API.ClearArrivalIntent(target, owner) end
 					releaseCaller()
 				end
 				return ok and hopped or false, ok and reason or "api_failed"
@@ -10885,14 +10902,18 @@ local function Main()
 			M.FightDoughKing = fightDoughKing
 			function API.FarmFragmentBoss(target)
 				if target ~= API.FragmentBossTarget() then return end
+				local epoch, owner = API.ActivityEpoch, API.CurrentTask
 				local _, why, mob = API.HuntApiTarget(target)
 				if why ~= "present" or not CanFarmMob(mob) then return end
+				SetMain("Fragment Boss | " .. tostring(mob.Name))
 				if target == "cakeprince" then
-					return fightDoughKing(mob, "Cake Prince")
+					fightDoughKing(mob, "Cake Prince")
+				else
+					CombatController.Attack(mob, nil, nil, function()
+						return target ~= API.FragmentBossTarget() or not API.ActivityAllowed()
+					end)
 				end
-				CombatController.Attack(mob, nil, nil, function()
-					return target ~= API.FragmentBossTarget() or not API.ActivityAllowed()
-				end)
+				if epoch == API.ActivityEpoch and owner == API.CurrentTask then API.ClearArrivalIntent(target, owner) end
 				refreshInv()
 			end
 			local tushitaDoorCache, nextTushitaDoorCheck = nil, 0
@@ -11020,11 +11041,10 @@ local function Main()
 				local netMod = require(RS:WaitForChild("Modules"):WaitForChild("Net"))
 				local juiceRF = netMod:RemoteFunction("JuiceNetworkRF")
 				local claimBerryRF = netMod:RemoteFunction("ClaimBerry")
-				local ownedAt, ownedColors = 0, {}
+				local ownedAt, ownedColors, ownedKnown = -mhug, {}, false
 				local recipesAt, recipesMap = 0, nil
 				local dealerAt, dealerColor = 0, nil
 				local dealerBlockedUntil = 0
-				local berryTargetKey, berryArrivedAt = nil, nil
 				local berryFails, berryBlocked = {}, {}
 				local function refreshOwnedColors(force)
 					if not force and clk() - ownedAt < 10 then
@@ -11040,6 +11060,9 @@ local function Main()
 							end
 						end
 						ownedColors = nextMap
+						ownedKnown = true
+					else
+						ownedKnown = false
 					end
 					return ownedColors
 				end
@@ -11141,6 +11164,7 @@ local function Main()
 										if dist < bestDist then
 											bestDist = dist
 											best = {
+												bush = inst,
 												parent = parent,
 												slot = slot,
 												key = key,
@@ -11156,56 +11180,75 @@ local function Main()
 					return best
 				end
 				local function collectBerryTarget(target)
-					if not target or not target.parent or not target.parent.Parent then
-						berryArrivedAt = nil
+					local epoch, character = API.ActivityEpoch, LocalPlayer.Character
+					local function admitted()
+						local hum = getHum(character)
+						return SeaIndex == 3 and API.InventoryKnown and API.ActivityAllowed() and not KeyMustStay()
+							and epoch == API.ActivityEpoch and character == LocalPlayer.Character and hum and hum.Health > 0
+							and not API.RaidBusyReadOnly() and not (API.IsInCdkDimension and API.IsInCdkDimension())
+							and not ShouldYieldForEvent("LegendaryHaki")
+					end
+					local function matches()
+						return target and target.parent and target.parent.Parent and target.bush
+							and target.bush.Parent == target.parent and target.bush:GetAttribute(target.slot) == target.berry
+					end
+					if not admitted() or not matches() then return false end
+					SetMain("Legendary Haki | Collecting " .. target.berry)
+					local deadline = clk() + clmp(CaculateDistance(target.pos) / 160 + 30, 95, 240)
+					if CaculateDistance(target.pos) > 1500 then trySea3Portal(target.pos) end
+					if not admitted() or not matches() then return false end
+					if not flyTo(target.pos, 15, mmax(0, deadline - clk()), function() return not admitted() or not matches() end) then
+						if admitted() and matches() then berryBlocked[target.key] = clk() + 120 end
 						return false
 					end
-					SetMain("Legendary Haki | Collecting " .. target.berry)
-					if CaculateDistance(target.pos) > 15 then
-						berryArrivedAt = nil
-						TweenController.Create(CFrame.new(target.pos))
-						return true
-					end
-					if berryTargetKey ~= target.key then
-						berryTargetKey = target.key
-						berryArrivedAt = clk()
-					elseif berryArrivedAt == nil then
-						berryArrivedAt = clk()
-					end
-					if clk() - berryArrivedAt < 1.5 then
-						return true
-					end
+					task.wait(1.5)
+					if not admitted() or not matches() or CaculateDistance(target.pos) > 15 then return false end
 					local before = invCount(target.berry)
 					local ok = claimBerryRF and pcall(Invoke, claimBerryRF, target.parent.Name, target.slot)
 					task.wait(0.25)
 					refreshInv()
 					if ok and invCount(target.berry) > before then
 						berryFails[target.key] = nil
-						berryArrivedAt = nil
+						API.ClearArrivalIntent("berries", "LegendaryHaki")
 						return true
 					end
 					local fails = (berryFails[target.key] or 0) + 1
 					berryFails[target.key] = fails
-					berryArrivedAt = nil
 					if fails >= 6 then
 						berryFails[target.key] = nil
 						berryBlocked[target.key] = clk() + 120
 					end
 					return true
 				end
-				function LegendaryHaki.IsColorOwned(itemId)
-					return refreshOwnedColors(false)[itemId] == true
+				function LegendaryHaki.IsColorOwned(itemId, force)
+					refreshOwnedColors(force)
+					if not ownedKnown then return nil end
+					return ownedColors[itemId] == true
 				end
-				function API.TryPassiveBerry()
-					if not API.InventoryKnown or not API.ActivityAllowed() or API.InCdkDimension or API.IsRaidBusy and API.IsRaidBusy() then
-						return false
+				function LegendaryHaki.ColorsCompleteReadOnly()
+					if not ownedKnown then return false end
+					for _, row in HAKI_COLORS do
+						if not ownedColors[row.ItemId] then return false end
 					end
-					local target = findLocalBerry(650)
-					if not target then
-						berryArrivedAt = nil
-						return false
-					end
-					return collectBerryTarget(target)
+					return true
+				end
+				function LegendaryHaki.AllColorsOwned()
+					refreshOwnedColors(false)
+					return LegendaryHaki.ColorsCompleteReadOnly()
+				end
+				function LegendaryHaki.AllBerriesReady()
+					refreshOwnedColors(false)
+					return API.InventoryKnown == true and ownedKnown and next(berryDeficits()) == nil
+				end
+				function LegendaryHaki.MissingCost()
+					refreshOwnedColors(false)
+					refreshRecipes(false)
+					updateMissingHakiCost()
+					return API.MissingHakiFragmentsCost
+				end
+				function LegendaryHaki.ReadyCraftCheck(row)
+					return not ownedColors[row.ItemId] and invCount(row.Berry) >= row.Amount and hasRecipe(row)
+						and LocalPlayer.Data.Fragments.Value >= recipeFragCost(row)
 				end
 				ZONE_VERIFY.berries.probe = function()
 					return findLocalBerry(nil)
@@ -11233,26 +11276,24 @@ local function Main()
 						nextAction = nil
 						return nil
 					end
-					updateMissingHakiCost()
+					refreshOwnedColors(false)
 					refreshRecipes(false)
+					updateMissingHakiCost()
+					if KeyMustStay() then nextAction = nil; return nil end
+					local localBerry = findLocalBerry(nil)
+					if localBerry then
+						nextAction = { kind = "berry_local", target = localBerry }
+						return nextAction
+					end
 					for _, row in HAKI_COLORS do
 						if not ownedColors[row.ItemId] then
-							if invCount(row.Berry) >= row.Amount and hasRecipe(row) then
+							if LegendaryHaki.ReadyCraftCheck(row) then
 								nextAction = { kind = "craft", row = row }
 								return nextAction
 							end
 						end
 					end
-					local maxReady = LocalPlayer.Data.Level.Value >= MaxLevel
-					if not maxReady or KeyMustStay() then
-						local localBerry = findLocalBerry(650)
-						if localBerry then
-							nextAction = { kind = "berry_local", target = localBerry }
-							return nextAction
-						end
-						nextAction = nil
-						return nil
-					end
+					if LocalPlayer.Data.Level.Value < MaxLevel then nextAction = nil; return nil end
 					if clk() >= dealerBlockedUntil then
 						for _, row in HAKI_COLORS do
 							if not ownedColors[row.ItemId] and not hasRecipe(row) then
@@ -11262,11 +11303,6 @@ local function Main()
 								end
 							end
 						end
-					end
-					local localBerry = findLocalBerry(nil)
-					if localBerry then
-						nextAction = { kind = "berry_local", target = localBerry }
-						return nextAction
 					end
 					for _, row in HAKI_COLORS do
 						if not ownedColors[row.ItemId] then
@@ -11319,6 +11355,7 @@ local function Main()
 						return
 					elseif act.kind == "craft" then
 						local row = act.row
+						if not LegendaryHaki.ReadyCraftCheck(row) or KeyMustStay() then return end
 						if ownedColors[row.ItemId] then
 							return
 						end
@@ -11391,13 +11428,16 @@ local function Main()
 				end
 				local lime = BrickColor.new("Lime green")
 				local unlitGrey = BrickColor.new("Dark stone grey")
-				local matched, lit, unlitPads = 0, 0, {}
+				local matched, lit, unlitPads, seen, unknown = 0, 0, {}, {}, false
 				for _, child in circle:GetChildren() do
 					if child:IsA("BasePart") then
 						local row = HAKI_BY_PAD[child.BrickColor.Name]
 						if row then
+							if seen[row.ItemId] then return nil, lit, matched, unlitPads end
+							seen[row.ItemId] = true
 							matched += 1
 							local inner = child:FindFirstChild("Part")
+							if not inner or not inner:IsA("BasePart") then unknown = true end
 							local innerLit = inner
 								and inner:IsA("BasePart")
 								and (
@@ -11413,12 +11453,46 @@ local function Main()
 						end
 					end
 				end
-				if matched < 3 then
+				if matched ~= 3 or unknown then
 					return nil, lit, matched, unlitPads
 				end
 				return (lit >= 3), lit, matched, unlitPads
 			end
 			M.AreIndraButtonsReady = checkIndraButtons
+			function API.TryResetUnusableChalice(result, epoch, character, chalice)
+				local function allowed()
+					local hum = getHum(character)
+					local bag = LocalPlayer:FindFirstChild("Backpack")
+					return result == false and SeaIndex == 3 and API.ActivityAllowed() and epoch == API.ActivityEpoch
+						and character == LocalPlayer.Character and hum and hum.Health > 0 and chalice
+						and (chalice.Parent == character or chalice.Parent == bag)
+						and API.CurrentTask == "UtillyItemsActivitation" and not API.RaidBusyReadOnly()
+						and not (API.IsInCdkDimension and API.IsInCdkDimension())
+						and not FindTargetInZone("ripindra")
+						and (Config.Items.MirrorFractal == false or hasOwnedItem("Mirror Fractal"))
+						and clk() - (API.LastChaliceResetAt or -mhug) >= 10
+				end
+				if not allowed() then return false end
+				local ready, lit, matched, unlitPads = M.AreIndraButtonsReady()
+				if ready ~= false or matched ~= 3 or type(lit) ~= "number" or lit >= 3
+					or type(unlitPads) ~= "table" or #unlitPads ~= 3 - lit then return false end
+				local seen, unowned = {}, false
+				for _, pad in unlitPads do
+					if not pad.part or not pad.part.Parent or not pad.row or not HAKI_BY_PAD[pad.row.Pad]
+						or seen[pad.row.ItemId] then return false end
+					seen[pad.row.ItemId] = true
+					local owned = LegendaryHaki.IsColorOwned(pad.row.ItemId, true)
+					if owned == nil then return false end
+					if owned == false then unowned = true end
+				end
+				if not unowned or not allowed() then return false end
+				API.LastChaliceResetAt = clk()
+				if API.LockedTask == "UtillyItemsActivitation" then API.LockedTask = nil end
+				API.ClearArrivalIntent(nil, "UtillyItemsActivitation")
+				SetMain("God's Chalice | Missing 3-Color Haki - Resetting")
+				getHum(character).Health = 0
+				return true
+			end
 			local function trySummonRipIndra()
 				local function handleLiveIndra(mob)
 					local hum = getHum(mob)
@@ -11666,9 +11740,6 @@ local function Main()
 					if hasOwnedItem("Yama") then
 						return
 					end
-					if ShouldYieldForEvent and ShouldYieldForEvent("EliteHunterController") then
-						return
-					end
 					if updateProgress(false) >= 30 then
 						return "pull_yama"
 					end
@@ -11905,18 +11976,22 @@ local function Main()
 				end
 				local function canChaliceChestFallback(target, flagEnabled)
 					local hopOn = not Config.Hop or Config.Hop.Enable ~= false
-					return bossApiUnavailable(target, flagEnabled)
+					return (target ~= "ripindra" or LegendaryHaki.AllColorsOwned() == true)
+						and bossApiUnavailable(target, flagEnabled)
 						and not hasTool("God's Chalice")
 						and (hasAvailableTaggedChest() or hopOn)
 				end
 				local function runBossOrChaliceFallback(target, label, flagEnabled)
 					if bossApiUnavailable(target, flagEnabled) then
+						if target == "ripindra" and LegendaryHaki.AllColorsOwned() ~= true then return end
 						if hasTool("God's Chalice") then
 							return
 						end
 						if hasAvailableTaggedChest() then
 							collectTaggedChests(label .. " | Chest for God's Chalice", function()
 								return SeaIndex ~= 3
+									or target == "ripindra" and LegendaryHaki.AllColorsOwned() ~= true
+									or ShouldYieldForEvent("EndGameBossAndV4")
 									or hasTool("God's Chalice")
 									or FindTargetInZone(target) ~= nil
 									or not bossApiUnavailable(target, flagEnabled)
@@ -11952,42 +12027,18 @@ local function Main()
 					local needValkyrie = Config.Items.ValkyrieHelm ~= false and not hasOwnedItem("Valkyrie Helm")
 					local valkyrieFlag = not Config.Hop or Config.Hop.FindValkyrieHelm ~= false
 					local pendingMastery = M.PendingSwordMastery and M.PendingSwordMastery()
-					if needTushita then
-						if
-							FindTargetInZone("ripindra") ~= nil
-							or getLiveBoss("Longma") ~= nil
-							or isTushitaDoorOpened(false)
-							or not bossApiUnavailable("ripindra", tushitaFlag)
-						then
-							return "tushita"
-						end
-					end
-					if not pendingMastery then
-						if
-							needFractal
-							and (FindTargetInZone("doughking") ~= nil or not bossApiUnavailable("doughking", fractalFlag))
-						then
-							return "fractal"
-						end
-						if
-							needValkyrie
-							and (FindTargetInZone("ripindra") ~= nil or not bossApiUnavailable("ripindra", valkyrieFlag))
-						then
-							return "valkyrie"
-						end
-					end
-					if needTushita and canChaliceChestFallback("ripindra", tushitaFlag) then
-						return "tushita"
-					end
-					if pendingMastery then
-						return nil
-					end
-					if needFractal and canChaliceChestFallback("doughking", fractalFlag) then
-						return "fractal"
-					end
-					if needValkyrie and canChaliceChestFallback("ripindra", valkyrieFlag) then
-						return "valkyrie"
-					end
+					local liveIndra = FindTargetInZone("ripindra")
+					local opened = needTushita and isTushitaDoorOpened(false)
+					if liveIndra and needTushita and not opened then return "tushita" end
+					if liveIndra and needValkyrie then return "valkyrie" end
+					if needTushita and opened and getLiveBoss("Longma") then return "tushita" end
+					if needFractal and (FindTargetInZone("doughking") ~= nil
+						or not bossApiUnavailable("doughking", fractalFlag)
+						or canChaliceChestFallback("doughking", fractalFlag)) then return "fractal" end
+					if needTushita and (opened or not bossApiUnavailable("ripindra", tushitaFlag)
+						or canChaliceChestFallback("ripindra", tushitaFlag)) then return "tushita" end
+					if not pendingMastery and needValkyrie and (not bossApiUnavailable("ripindra", valkyrieFlag)
+						or canChaliceChestFallback("ripindra", valkyrieFlag)) then return "valkyrie" end
 					return nil
 				end
 				local endCtrl = FH.EndGameBossAndV4:Register()
@@ -12397,6 +12448,9 @@ local function Main()
 					or (dim:IsA("BasePart") and dim.Position or dim:GetPivot().Position)
 				return root ~= nil and realmPos ~= nil and (root.Position - realmPos).Magnitude <= 1500
 			end
+			function API.IsInCdkDimension()
+				return isInsideDimension("Hell Dimension") or isInsideDimension("Heavenly Dimension")
+			end
 			function CDK.Refresh()
 				if SeaIndex ~= 3 or hasOwnedItem("Cursed Dual Katana") then
 					return nil
@@ -12780,10 +12834,10 @@ local function Main()
 						SetMain("CDK Tushita 2/3 | Waiting Pirate Raid")
 						local pirateCtrl = FH.PirateRaid
 						if pirateCtrl and pirateCtrl.Methods.Refresh:Call() then
-							pirateCtrl.Methods.Start:Call()
+							pirateCtrl.Methods.Start:Call("SwordMasteryAndCDK")
 						else
 							local _, why = API.HuntApiTarget("raidcastle")
-							if why == "present" then pirateCtrl.Methods.Start:Call() end
+							if why == "present" then pirateCtrl.Methods.Start:Call("SwordMasteryAndCDK") end
 						end
 						cachedProgress = nil
 					elseif trial == 3 then
@@ -14896,93 +14950,104 @@ local function Main()
 	end
 	SetMain("n/a")
 	SetSub("n/a")
-	local NON_LOCKING_TASKS = { LevelFarm = true, BonesStock = true, LegendaryHaki = true }
+	function API.RefreshTaskReady(name)
+		local epoch = API.ActivityEpoch
+		local handler = FH[name]
+		local methods = handler and handler.Methods
+		local value = false
+		if methods and methods.Refresh then
+			local ok, result = pcall(methods.Refresh.Call, methods.Refresh)
+			value = ok and result or false
+		end
+		if epoch == API.ActivityEpoch then API.ReadyTasks[name] = value end
+		return value
+	end
 	function RefreshTasksData()
-		if _G.Stop or API.Paused or not Running() then
-			return
-		end
-		if API.IsRaidBusy and API.IsRaidBusy() then
-			API.LockedTask = "RaidController"
-			CurrentTask = "RaidController"
-			API.BeginActivity(CurrentTask)
-			API.Phase = "running"
-			FH.RaidController.Methods.Start:Call(true)
-			return
-		end
+		if _G.Stop or API.Paused or not Running() then return end
 		local checked = {}
 		local function evalRefresh(name)
-			if checked[name] == nil then
-				local handler = FH[name]
-				local methods = handler and handler.Methods
-				local res = false
-				if methods and methods.Refresh then
-					local ok, value = pcall(methods.Refresh.Call, methods.Refresh)
-					res = ok and value or false
-				end
-				checked[name] = res
-			end
+			if checked[name] == nil then checked[name] = API.RefreshTaskReady(name) end
 			return checked[name]
 		end
-		if
-			API.LockedTask
-			and API.LockedTask ~= "UtillyItemsActivitation"
-			and API.LockedTask ~= "RaidController"
-			and not API.InCdkDimension
-			and evalRefresh("UtillyItemsActivitation")
-		then
-			API.LockedTask = nil
-		end
-		if API.LockedTask then
-			local lockName = API.LockedTask
-			local methods = FH[lockName].Methods
-			if methods and methods.Refresh and methods.Start then
-				local ready = evalRefresh(lockName)
-				if ready then
-					CurrentTask = lockName
-					API.BeginActivity(lockName)
-					API.Phase = "running"
-					methods.Start:Call(ready)
-					return
-				end
-			end
-			API.LockedTask = nil
-		end
-		if API.QuestApproach and not ReadyEvent(nil, evalRefresh) and not PreviousHeroReady() and not evalRefresh("RaidController") then
-			local owner = API.QuestApproach.owner or "LevelFarm"
+		local function dispatch(name, ready)
+			local owner = API.TaskOwner(name)
+			local tier = API.EffectiveTaskTier(name, ready)
+			API.LockedTask = tier < 5 and owner or nil
+			CurrentTask = owner
 			API.BeginActivity(owner)
-			FH[owner].Methods.Start:Call(4)
-			return
-		end
-		if API.FruitApproach and not ReadyEvent("CollectDrops", evalRefresh) and not PreviousHeroReady() then
-			if evalRefresh("CollectDrops") then
-				API.LockedTask = "CollectDrops"
-				API.BeginActivity("CollectDrops")
-				FH.CollectDrops.Methods.Start:Call()
-				return
+			API.ForegroundThread = coroutine.running()
+			local hop = API.Modules and API.Modules.ApiHop
+			local intent = hop and hop.ArrivalIntent
+			if intent and intent.owner == owner and API.ActiveArrivalTask() == owner
+				and (intent.epoch ~= API.ActivityEpoch or intent.deadline == nil) then
+				intent.epoch, intent.character, intent.deadline = API.ActivityEpoch, LocalPlayer.Character, clk() + 300
 			end
-			API.EndFruitApproach("target unavailable")
+			API.Phase = "running"
+			FH[name].Methods.Start:Call(ready)
+		end
+		if API.IsRaidBusy and API.IsRaidBusy() then return dispatch("RaidController", true) end
+		if API.IsInCdkDimension and API.IsInCdkDimension() then
+			local dim = API.Modules.CursedDualKatana
+			return dispatch("SwordMasteryAndCDK", {mode = "cdk", step = dim.Refresh()})
+		end
+		local arrival = API.ActiveArrivalTask and API.ActiveArrivalTask()
+		local intent = API.Modules and API.Modules.ApiHop and API.Modules.ApiHop.ArrivalIntent
+		if intent and not arrival then API.ClearArrivalIntent(nil, intent.owner) end
+		if arrival and not evalRefresh(arrival) then API.ClearArrivalIntent(nil, arrival); arrival = nil end
+		local incumbent = API.LockedTask
+		local selected, value, tier
+		if incumbent then
+			value = evalRefresh(incumbent)
+			if value then selected, tier = incumbent, API.EffectiveTaskTier(incumbent, value)
+			else API.LockedTask = nil end
 		end
 		for _, name in TasksOrder do
-			local methods = FH[name].Methods
-			if not methods or not methods.Refresh or not methods.Start then
-				continue
-			end
 			local ready = evalRefresh(name)
 			if ready then
-				if
-					not NON_LOCKING_TASKS[name]
-					and not (name == "SwordMasteryAndCDK" and type(ready) == "table" and ready.mode == "mastery")
-				then
-					API.LockedTask = name
+				local candidate = API.EffectiveTaskTier(name, ready)
+				if not tier or candidate < tier or candidate == 4 and tier == 4 and selected ~= incumbent
+					and name == "LegendaryHaki" and type(ready) == "table" and ready.kind == "berry_local" then
+					selected, value, tier = name, ready, candidate
 				end
-				CurrentTask = name
-				API.BeginActivity(name)
-				API.Phase = "running"
-				methods.Start:Call(ready)
-				return
 			end
 		end
+		if tier and tier <= 3 then return dispatch(selected, value) end
+		if selected == incumbent and tier == 4 then return dispatch(selected, value) end
+		if evalRefresh("RaidController") then return dispatch("RaidController", checked.RaidController) end
+		if tier == 4 then return dispatch(selected, value) end
+		if API.QuestApproach and (not arrival or API.TaskOwner(API.QuestApproach.owner or "LevelFarm") == arrival) then
+			return dispatch(API.QuestApproach.owner or "LevelFarm", 4)
+		end
+		if API.FruitApproach and (not arrival or arrival == "CollectDrops") then
+			if evalRefresh("CollectDrops") then return dispatch("CollectDrops", checked.CollectDrops) end
+			API.EndFruitApproach("target unavailable")
+		end
+		API.ForegroundThread = coroutine.running()
+		if FH.MeleesController.Methods.Start:Call() then return end
+		if selected then return dispatch(selected, value) end
 	end
+	-- Refresh outside the yield predicate; only contenders above the incumbent need polling.
+	task.spawn(function()
+		while Running() do
+			if not API.Paused and not API.HopInProgress and API.BootComplete then
+				local active = API.CurrentTask
+				if active then
+					local tier = API.EffectiveTaskTier(active, API.ReadyTasks[active])
+					local activeOwner = API.TaskOwner(active)
+					local arrivalOwner = API.ActiveArrivalTask and API.TaskOwner(API.ActiveArrivalTask())
+					for _, name in TasksOrder do
+						local owner = API.TaskOwner(name)
+						local bestPossibleTier = (arrivalOwner and owner == arrivalOwner and 2)
+							or mmin(API.TaskTiers[name] or 5, (name == "LegendaryHaki" and 4 or 5))
+						if owner ~= activeOwner and bestPossibleTier < tier then
+							API.RefreshTaskReady(name)
+						end
+					end
+				end
+			end
+			EngineTask.wait(1.0)
+		end
+	end)
 	if not API.Paused then
 		AddPoint()
 	end
@@ -15064,25 +15129,6 @@ local function Main()
 		if not API.Paused and not API.HopInProgress then
 			local ok, issue = xpcall(function()
 				FinishBoot()
-				local urgent = KeyMustStay(true)
-					or (
-						SeaIndex == 3
-						and (
-							SS.Tools["Fire Essence"] ~= nil
-							or not (API.IsRaidBusy and API.IsRaidBusy()) and PreviousHeroReady()
-						)
-					)
-				if
-					not API.LockedTask
-					and not urgent
-					and not API.QuestApproach
-					and not API.FruitApproach
-					and not (API.IsRaidBusy and API.IsRaidBusy())
-					and not (API.IsRaidBatchReady and API.IsRaidBatchReady())
-					and not ReadyEvent()
-				then
-					FH.MeleesController.Methods.Start:Call()
-				end
 				RefreshTasksData()
 			end, debug.traceback)
 			if not ok and Running() and not isExpectedCancel(issue) then
@@ -15092,6 +15138,7 @@ local function Main()
 				end
 				API.LastLoopError = message
 			end
+			API.ForegroundThread = nil
 			API.EndActivity()
 		end
 	end
