@@ -2609,6 +2609,7 @@ local function Main()
 		if
 			SeaIndex ~= 3
 			or SS.Melees["Electric Claw"]
+			or (data.Level.Value < 1775 and (SS.Melees["Death Step"] or 0) < 400)
 			or (SS.Melees.Electro or 0) < 400
 			or data.Beli.Value < price.Beli
 			or data.Fragments.Value < price.Fragments
@@ -7809,6 +7810,13 @@ local function Main()
 				return
 			end
 			local equip
+			if not priorityMelee and SeaIndex == 3 then
+				local ecMastery = SS.Melees["Electric Claw"]
+				local ecReq = MeleePrices["Electric Claw"].NextLevelRequirement or 400
+				if ecMastery and ecMastery < ecReq and ((SS.PlayerData.Level or 0) >= 1775 or API.HasSelectedMelee("Electric Claw")) then
+					priorityMelee = "Electric Claw"
+				end
+			end
 			if priorityMelee then
 				local style = MeleePrices[priorityMelee]
 				local mastery = SS.Melees[priorityMelee] or 0
