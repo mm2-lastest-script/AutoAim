@@ -1842,6 +1842,37 @@ local function Main()
 				missingContext = searchCtx
 				missingSince = nil
 				missingLastCheck = clk()
+				local protectKey = API.KeyMustStay and API.KeyMustStay() == true
+				local evadeTrigger = protectKey and 0.50 or 0.30
+				local evadeResume = protectKey and 0.85 or 0.65
+				if evadingChar ~= startChar then
+					evadingLowHp = false
+					evadingChar = startChar
+				end
+				while API.ActivityAllowed() and LocalPlayer.Character == startChar
+					and (API.CheckIsPlayerAlive and API.CheckIsPlayerAlive()) and not (D and D())
+				do
+					local preHum = getHum(startChar)
+					local preRatio = (preHum and preHum.MaxHealth > 0) and (preHum.Health / preHum.MaxHealth) or 1
+					if preRatio < evadeTrigger then
+						evadingLowHp = true
+						evadingChar = startChar
+					elseif evadingLowHp and preRatio >= evadeResume then
+						evadingLowHp = false
+						break
+					elseif not evadingLowHp then
+						break
+					end
+					local anchor = MonResult:FindFirstChild("HumanoidRootPart") or currentRoot()
+					if anchor then
+						TweenController.Create(FarmPose(tostring(L), anchor.CFrame, false, true))
+					end
+					task.wait()
+				end
+				if not API.ActivityAllowed() or LocalPlayer.Character ~= startChar
+					or not (API.CheckIsPlayerAlive and API.CheckIsPlayerAlive()) or (D and D()) then
+					return
+				end
 				local bringStarted = false
 				local roundStarted, lastHP, lastDamage
 				local enteredRange = false
@@ -1955,14 +1986,21 @@ local function Main()
 						evadingLowHp = false
 						evadingChar = startChar
 					end
+					protectKey = API.KeyMustStay and API.KeyMustStay() == true
+					evadeTrigger = protectKey and 0.50 or 0.30
+					evadeResume = protectKey and 0.85 or 0.65
 					local hpRatio = (myHum and myHum.MaxHealth > 0) and (myHum.Health / myHum.MaxHealth) or 1
-					if hpRatio < 0.30 then
+					if hpRatio < evadeTrigger then
 						evadingLowHp = true
 						evadingChar = startChar
-					elseif evadingLowHp and hpRatio >= 0.65 then
+					elseif evadingLowHp and hpRatio >= evadeResume then
 						evadingLowHp = false
 					end
 					if evadingLowHp then
+						if bringStarted then
+							API.EndBringRound()
+							bringStarted = false
+						end
 						lastDamage = clk()
 						roundStarted = lastDamage
 						TweenController.Create(FarmPose(tostring(L), p.CFrame, false, true))
@@ -2688,6 +2726,35 @@ local function Main()
 				end
 				return
 			end
+			if API.CakeKillsRemaining == nil or clk() >= (API.NextCakeCountCheckAt or 0) then
+				API.NextCakeCountCheckAt = clk() + 4
+				local okCake, resCake = pcall(CommF, "CakePrinceSpawner")
+				local parsedRem = nil
+				if okCake and type(resCake) == "string" then
+					local clean = resCake:gsub("<[^>]+>", "")
+					local low = slower(clean)
+					local remNum = tonumber(clean:match("(%d+)"))
+					if remNum and (low:find("defeat", 1, true) or low:find("more", 1, true)
+						or low:find("still", 1, true) or low:find("need", 1, true) or low:find("còn", 1, true)) then
+						parsedRem = remNum
+					elseif not remNum and (low:find("portal", 1, true) or low:find("sure", 1, true)
+						or low:find("open", 1, true) or low:find("summon", 1, true) or low:find("ready", 1, true)) then
+						parsedRem = 0
+					end
+				end
+				API.CakeKillsRemaining = parsedRem
+			end
+			if API.CakeKillsRemaining == nil or API.CakeKillsRemaining > 0 then
+				SetMain(
+					API.CakeKillsRemaining
+						and ("God's Chalice | Farming 500 Cake Mobs (" .. tostring(API.CakeKillsRemaining) .. " left)")
+						or "God's Chalice | Checking Cake Kills"
+				)
+				CombatController.Attack({ "Head Baker", "Baking Staff", "Cookie Crafter", "Cake Guard" })
+				return
+			end
+			API.CakeKillsRemaining = nil
+			API.NextCakeCountCheckAt = 0
 			SetMain("God's Chalice | Crafting Sweet Chalice")
 			local function tryCraft()
 				FH.LocalPlayerController.Methods.EquipTool:Call("God's Chalice")
@@ -2710,6 +2777,8 @@ local function Main()
 			if Config.AutoSpawnDoughKing == false then
 				return
 			end
+			API.CakeKillsRemaining = nil
+			API.NextCakeCountCheckAt = 0
 			local dk = SS.Enemies["Dough King"] or RS:FindFirstChild("Dough King")
 			if dk and API.Modules and API.Modules.Sea3BossesAndWeapons then
 				return API.Modules.Sea3BossesAndWeapons.FightDoughKing(dk)
@@ -4772,7 +4841,7 @@ local function Main()
 	function FarmPose(name, fallback, orbit, evade)
 		fallback = typeof(fallback) == "CFrame" and fallback or CFrame.new(fallback)
 		if evade then
-			return CFrame.new(fallback.Position + Vector3.new(0, 140, 0))
+			return CFrame.new(fallback.Position + Vector3.new(0, 260, 0))
 		end
 		if orbit then
 			local angle = (clk() * 5.5) % (math.pi * 2)
