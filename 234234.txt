@@ -9607,12 +9607,20 @@ local function Main()
 		end
 		function API.HuntApiTarget(target)
 			local function fail(why)
-				if why ~= "cooldown" then
+				if why == "attempts_exhausted" then
+					huntBackoff[target] = clk() + (target == "darkbeard" and 15 or 180)
+				elseif why ~= "cooldown" then
 					huntBackoff[target] = clk() + 3
 				end
-				if (target ~= "darkbeard" or why == "cooldown") and API.LockedTask and API.LockedTask == API.CurrentTask then
+				if (target ~= "darkbeard" or why == "cooldown" or why == "attempts_exhausted") and API.LockedTask and API.LockedTask == API.CurrentTask then
 					API.LockedTask = nil
 				end
+				API.Metrics.ApiHop = {
+					target = target,
+					status = why,
+					detail = Modules.ApiHop and Modules.ApiHop.LastTeleportError or nil,
+					at = os.time(),
+				}
 				return false, why
 			end
 			if not API.ActivityAllowed() or KeyMustStay() or API.InCdkDimension
@@ -9882,6 +9890,13 @@ local function Main()
 			local function cooldownKey(target)
 				return "ApiHopCooldown:" .. tostring(game.PlaceId) .. ":" .. target
 			end
+			local function serverNow()
+				local okTime, t = pcall(workspace.GetServerTimeNow, workspace)
+				if okTime and type(t) == "number" and t > 0 then
+					return t
+				end
+				return os.time()
+			end
 			function ApiHop:IsCoolingDown(target)
 				local untilAt = Storage:Get(cooldownKey(target))
 				return type(untilAt) == "number" and os.time() < untilAt
@@ -10010,7 +10025,7 @@ local function Main()
 							return nil, "invalid_candidate", nil, validJobId(id) and id or nil
 						end
 						local expires = data.allocationExpiresAt
-						if type(expires) ~= "number" or not (os.time() < expires and expires < mhug) then
+						if type(expires) ~= "number" or not (serverNow() < expires and expires < mhug) then
 							return nil, "allocation_expired", nil, id
 						end
 						return { jobId = id, placeId = row.placeId, allocationExpiresAt = expires }
@@ -10061,6 +10076,7 @@ local function Main()
 				end
 				if not allowed(epoch, character) then return false, "cancelled" end
 				self.Busy = true
+				self.LastTeleportError = nil
 				local ok, hopped, reason = pcall(function()
 					if not PrepareApiTarget(target) then return false, "preposition_unconfirmed" end
 					if not allowed(epoch, character) then return false, "cancelled" end
@@ -10075,9 +10091,11 @@ local function Main()
 					end
 					for id in visited do tins(exclusions, id) end
 					local origin, emptyRetries = game.JobId, 0
-					for attempt = 1, 16 do
+					local maxAttempts = target == "darkbeard" and 12 or 8
+					for attempt = 1, maxAttempts do
 						if not allowed(epoch, character) then return false, "cancelled" end
 						local row, why, retry, failedId
+						local flooded = false
 						repeat
 							if clk() < (self.RateLimitUntil or 0)
 								and not waitAllowed(self.RateLimitUntil - clk(), epoch, character) then
@@ -10102,11 +10120,29 @@ local function Main()
 						if not allowed(epoch, character) then return false, "cancelled" end
 						if row then
 							failedId = row.jobId
-							if os.time() < row.allocationExpiresAt then
+							if serverNow() < row.allocationExpiresAt then
 								local failed, inProgress, startedAt, sent = false, false, nil, false
-								conn = Track(TeleportService.TeleportInitFailed:Connect(function(who, _, _, place)
-									if who == LocalPlayer and (place == nil or place == row.placeId) then
-										failed = true
+								conn = Track(TeleportService.TeleportInitFailed:Connect(function(who, tpResult, tpMessage, place)
+									if who ~= LocalPlayer or (place ~= nil and place ~= row.placeId) then
+										return
+									end
+									local tag = tostring(tpResult or "Failed"):gsub("^Enum%.TeleportResult%.", "")
+									local msgLower = slower(tostring(tpMessage or ""))
+									if
+										(Enum and Enum.TeleportResult and tpResult == Enum.TeleportResult.IsTeleporting)
+										or sfind(msgLower, "already teleporting", 1, true)
+									then
+										inProgress = true
+										startedAt = startedAt or clk()
+										return
+									end
+									failed = true
+									self.LastTeleportError = tag
+									if
+										(Enum and Enum.TeleportResult and tpResult == Enum.TeleportResult.Flooded)
+										or sfind(msgLower, "flood", 1, true)
+									then
+										flooded = true
 									end
 								end))
 								arrivalConn = Track(LocalPlayer.OnTeleport:Connect(function(state)
@@ -10126,11 +10162,12 @@ local function Main()
 								end))
 								Storage:Set("ApiHopArrival", { target = target, placeId = game.PlaceId, at = os.time() })
 								Storage:Save()
-								if not allowed(epoch, character) or os.time() >= row.allocationExpiresAt then
+								if not allowed(epoch, character) or serverNow() >= row.allocationExpiresAt then
 									safeDisc(arrivalConn)
 									safeDisc(conn); conn = nil
 								else
-									SetMain("API Hop | " .. target .. " (" .. attempt .. "/8)")
+									local errSuffix = self.LastTeleportError and (" [" .. tostring(self.LastTeleportError) .. "]") or ""
+									SetMain("API Hop | " .. target .. " (" .. attempt .. "/" .. maxAttempts .. ")" .. errSuffix)
 									local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
 									local startClock = clk()
 									local rpcDone, rpcOk, rpcRes = false, false, nil
@@ -10152,26 +10189,27 @@ local function Main()
 									else
 										fireFallbackTeleport()
 									end
-									while allowed(epoch, character) and game.JobId == origin and not inProgress do
+									while allowed(epoch, character) and game.JobId == origin and not inProgress and not failed do
 										local now = clk()
 										if
 											not sent
+											and not startedAt
 											and (
 												not browser
 												or (rpcDone and (not rpcOk or rpcRes == false))
-												or (not startedAt and (failed or now - startClock >= 4.0))
+												or (now - startClock >= 6.5)
 											)
 										then
 											fireFallbackTeleport()
 										end
-										if sent and failed then
+										if failed then
 											break
 										end
 										if startedAt then
 											if now - startedAt >= 28.0 then
 												break
 											end
-										elseif os.time() >= row.allocationExpiresAt or now - startClock >= 10.0 then
+										elseif now - startClock >= 12.0 then
 											break
 										end
 										EngineTask.wait(0.1)
@@ -10186,9 +10224,15 @@ local function Main()
 						elseif why ~= "invalid_candidate" and why ~= "allocation_expired" then
 							return false, why
 						end
-						exclude(failedId)
-						Storage:Set(self.VisitedKey, visited)
-						Storage:Save()
+						if flooded then
+							if not waitAllowed(4.0, epoch, character) then
+								return false, "cancelled"
+							end
+						else
+							exclude(failedId)
+							Storage:Set(self.VisitedKey, visited)
+							Storage:Save()
+						end
 						pcall(clearGuiErr)
 					end
 					return false, "attempts_exhausted"
