@@ -8127,8 +8127,34 @@ local function Main()
 		function API.FragmentBossTarget()
 			if SeaIndex ~= 3 or not API.InventoryKnown or not fragments or batch.active
 				or CheckSpecialMicrochip() or getUnstorableHeldFruit() or API.IsRaidBusy and API.IsRaidBusy() then return nil end
-			local remaining = remainingBudget()
-			if not remaining or remaining <= fragments.Value then return nil end
+			local needed = remainingBudget()
+			if needed then
+				local level = SS.PlayerData.Level or 0
+				if level < MaxLevel then
+					local need = 0
+					if not godhumanOwned() then
+						for _, name in MeleesTable do
+							local style = MeleePrices[name]
+							if not style then break end
+							local mastery = SS.Melees[name]
+							if mastery and mastery >= style.NextLevelRequirement then
+								if name == "Godhuman" then break end
+								continue
+							end
+							if not mastery and not SS.Backpack[name] then
+								need = mmax(need, style.Price.Fragments or 0)
+							end
+							break
+						end
+					end
+					if level >= 2300 and Config.Items and Config.Items.SoulGuitar ~= false
+						and not (API.HasOwnedItem and API.HasOwnedItem("Skull Guitar")) then
+						need = mmax(need, 5000)
+					end
+					needed = mmin(needed, need)
+				end
+			end
+			if not needed or needed <= fragments.Value then return nil end
 			local _, count = raid.Methods.GetRaidableFruit:Call()
 			if count >= RAID_BATCH_FRUITS then return nil end
 			local target = Config.FragmentBoss == "Tyrant" and "tyrantoftheskies" or "cakeprince"
