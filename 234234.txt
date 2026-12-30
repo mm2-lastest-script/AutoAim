@@ -8134,6 +8134,8 @@ local function Main()
 			local target = Config.FragmentBoss == "Tyrant" and "tyrantoftheskies" or "cakeprince"
 			if API.ApiTargetCooling and API.ApiTargetCooling(target) then return nil end
 			if Config.Hop and Config.Hop.Enable == false and not (API.FindTargetInZone and API.FindTargetInZone(target)) then return nil end
+			if (not Config.Items or Config.Items.Yama ~= false) and not hasOwnedItem("Yama")
+				and API.FindLiveElite and API.FindLiveElite() ~= nil then return nil end
 			return target
 		end
 		function API.IsRaidBatchReady()
@@ -9533,6 +9535,7 @@ local function Main()
 				pos = node:GetPivot().Position
 			end
 			if SeaIndex == 3 then trySea3Portal(pos) end
+			SetMain("API Hop | Preparing " .. tostring(target))
 			if not flyTo(pos, 40, 95) then
 				return false
 			end
@@ -9957,10 +9960,10 @@ local function Main()
 				local done, ok, response = false, false, nil
 				local worker = EngineTask.spawn(function()
 					ok, response = pcall(request, { Url = ApiHop.BaseUrl .. path, Method = "POST",
-						Headers = headers, Body = body, Timeout = 8 })
+						Headers = headers, Body = body, Timeout = 12 })
 					done = true
 				end)
-				local deadline = clk() + 8
+				local deadline = clk() + 12
 				while not done and allowed(epoch, character) and clk() < deadline do
 					EngineTask.wait(0.05)
 				end
@@ -10039,6 +10042,8 @@ local function Main()
 						return nil, "http_" .. status
 					elseif reason == "cancelled" or reason == "no_http_request" then
 						return nil, reason
+					elseif (status >= 500 or reason == "transport_failed") and _ < 3 then
+						if not waitAllowed(1.0, epoch, character) then return nil, "cancelled" end
 					end
 					-- A transport retry reuses the serialized body and requestId.
 				end
@@ -11590,14 +11595,14 @@ local function Main()
 				end
 				local function liveElite(name)
 					local now, best, bestDist = clk(), nil, mhug
-					for _, container in { workspace:FindFirstChild("Enemies") } do
+					for _, container in { workspace:FindFirstChild("Enemies"), RS } do
 						if container then
 							for _, mob in container:GetChildren() do
 								if
 									eliteNames[mob.Name]
 									and (not name or mob.Name == name)
 									and (mob:GetAttribute("TrashHubSkipUntil") or 0) <= now
-									and CanFarmMob(mob)
+									and CanTargetModel(mob)
 								then
 									local d = CaculateDistance(mob:GetPivot().Position)
 									if d < bestDist then
