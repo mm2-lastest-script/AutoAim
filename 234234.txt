@@ -2728,7 +2728,7 @@ local function Main()
 			end
 			if API.CakeKillsRemaining == nil or clk() >= (API.NextCakeCountCheckAt or 0) then
 				API.NextCakeCountCheckAt = clk() + 4
-				local okCake, resCake = pcall(CommF, "CakePrinceSpawner")
+				local okCake, resCake = pcall(CommF, "CakePrinceSpawner", true)
 				local parsedRem = nil
 				if okCake and type(resCake) == "string" then
 					local clean = resCake:gsub("<[^>]+>", "")
@@ -2786,9 +2786,12 @@ local function Main()
 			SetMain("Sweet Chalice | Spawning Dough King")
 			if clk() - (API.LastCakeSpawnAt or 0) >= 8 then
 				API.LastCakeSpawnAt = clk()
-				pcall(CommF, "CakePrinceSpawner")
 				FH.LocalPlayerController.Methods.EquipTool:Call("Sweet Chalice")
-				pcall(CommF, "CakePrinceSpawner", true)
+				task.wait(0.25)
+				local chNow = LocalPlayer.Character
+				if chNow and chNow:FindFirstChild("Sweet Chalice") then
+					pcall(CommF, "CakePrinceSpawner")
+				end
 				local consumed = not (API.HasTool and API.HasTool("Sweet Chalice"))
 				local deadline = clk() + (consumed and 4.0 or 0.35)
 				local spawned = nil
@@ -10773,7 +10776,7 @@ local function Main()
 			local INDRA_SUMMON_POS = Vector3.new(-5563.5, 312.4, -2662.6)
 			local HYDRA_CENTER = Vector3.new(5650.9, 1017.3, -350.4)
 			local TURTLE_PORTAL_POS = Vector3.new(-12463.6, 378.3, -7566.1)
-			local WATERFALL_SEALED_POS = Vector3.new(5218, 8, 1106)
+			local WATERFALL_SEALED_POS = Vector3.new(5251.9, 17.18, 453.6)
 			local LONGMA_POS = Vector3.new(-10157, 337, -9446)
 			local CAKE_APPROACH_POS = Vector3.new(-2149.643, 155, -12380)
 			local GODHUMAN_TARGET_MASTERY = 350
@@ -11020,9 +11023,9 @@ local function Main()
 				SetMain("Tushita | Getting Holy Torch & Lighting 5 Torches")
 				API.AllowUnderground = true
 				local okTorch, torchErr = xpcall(function()
-					local secretDoorPos = Vector3.new(5714, 20, 256)
+					local secretDoorPos = Vector3.new(5713.54, 38.38, 255.20)
 					trySea3Portal(HYDRA_CENTER)
-					flyTo(secretDoorPos, 15, 90)
+					flyTo(secretDoorPos, 15, clmp(CaculateDistance(secretDoorPos) / 150 + 40, 120, 260))
 					local deadline = clk() + 25
 					while API.ActivityAllowed() and clk() < deadline do
 						if hasTool("Holy Torch") then
@@ -11032,9 +11035,28 @@ local function Main()
 						local secret = wf and wf:FindFirstChild("SecretRoom", true)
 						local hit = secret
 							and (secret:FindFirstChild("Hitbox") or secret:FindFirstChildWhichIsA("BasePart", true))
+						if not hit and wf then
+							local islandModel = wf:FindFirstChild("IslandModel")
+							if islandModel then
+								local firstHit = nil
+								for _, desc in islandModel:GetDescendants() do
+									if desc:IsA("BasePart") and desc.Name == "Hitbox"
+										and (desc.Position - secretDoorPos).Magnitude <= 80 then
+										if desc:FindFirstChild("TouchInterest") then
+											hit = desc
+											break
+										end
+										firstHit = firstHit or desc
+									end
+								end
+								hit = hit or firstHit
+							end
+						end
 						flyTo(hit and hit.Position or secretDoorPos, 6, 15)
 						if hit and hit:IsA("BasePart") then
-							fireTouch(hit)
+							if not snapTouch(hit, 20) then
+								fireTouch(hit)
+							end
 						end
 						task.wait(0.25)
 					end
@@ -11503,7 +11525,6 @@ local function Main()
 					return nil, 0, 0, {}
 				end
 				local lime = BrickColor.new("Lime green")
-				local unlitGrey = BrickColor.new("Dark stone grey")
 				local matched, lit, unlitPads, seen, unknown = 0, 0, {}, {}, false
 				for _, child in circle:GetChildren() do
 					if child:IsA("BasePart") then
@@ -11518,10 +11539,9 @@ local function Main()
 								and inner:IsA("BasePart")
 								and (
 									inner.BrickColor == lime
-									or inner.BrickColor ~= unlitGrey
-									or inner.Material == Enum.Material.Neon
+									or (inner.Color.G >= 0.99 and inner.Color.R < 0.2 and inner.Color.B < 0.2)
 								)
-							if innerLit or child.BrickColor == lime or child.Material == Enum.Material.Neon then
+							if innerLit or child.BrickColor == lime then
 								lit += 1
 							else
 								tins(unlitPads, { part = child, row = row })
@@ -11597,7 +11617,7 @@ local function Main()
 				if ready == nil then
 					SetMain("rip_indra | Checking Castle Haki Pads")
 					trySea3Portal(CASTLE_CENTER)
-					flyTo(CASTLE_CENTER, 350, 90)
+					flyTo(CASTLE_CENTER, 350, clmp(CaculateDistance(CASTLE_CENTER) / 150 + 40, 95, 240))
 					ready, _, _, unlitPads = checkIndraButtons()
 				end
 				if ready ~= true then
@@ -11647,7 +11667,7 @@ local function Main()
 				local det = summoner and summoner:FindFirstChild("Detection")
 				local targetPos = (det and det:IsA("BasePart") and det.Position) or INDRA_SUMMON_POS
 				trySea3Portal(targetPos)
-				flyTo(targetPos, 10, 90)
+				flyTo(targetPos, 10, clmp(CaculateDistance(targetPos) / 150 + 40, 95, 240))
 				equipItem("God's Chalice")
 				local summonEnd = clk() + 8
 				while API.ActivityAllowed() and clk() < summonEnd do
@@ -11845,32 +11865,74 @@ local function Main()
 						SetMain("Yama | Pulling Sealed Katana (30+ Elites)")
 						API.AllowUnderground = true
 						local okYama, yamaErr = xpcall(function()
-							trySea3Portal(WATERFALL_SEALED_POS)
-							flyTo(WATERFALL_SEALED_POS, 25, 90)
-							local katana, hitbox, cd
+							local function resolveKatana()
+								local wf = mapChild("Waterfall")
+								local k = wf and wf:FindFirstChild("SealedKatana")
+								local hb = k and (k:FindFirstChild("Hitbox") or k:FindFirstChildWhichIsA("BasePart", true))
+								local c = (hb and hb:FindFirstChildOfClass("ClickDetector"))
+									or (k and k:FindFirstChildWhichIsA("ClickDetector", true))
+								local p = k and k:FindFirstChildWhichIsA("ProximityPrompt", true)
+								return k, hb, c, p
+							end
+							local katana, hitbox, cd, prox = resolveKatana()
+							local approachPos = (hitbox and hitbox:IsA("BasePart") and hitbox.Position)
+								or (katana and katana:GetPivot().Position)
+								or WATERFALL_SEALED_POS
+							local flyTimeout = clmp(CaculateDistance(approachPos) / 150 + 40, 120, 260)
+							trySea3Portal(approachPos)
+							if not flyTo(approachPos, 25, flyTimeout) then
+								return
+							end
 							local streamEnd = clk() + 3
 							while API.ActivityAllowed() and clk() < streamEnd do
-								local wf = mapChild("Waterfall")
-								katana = wf and wf:FindFirstChild("SealedKatana")
-								hitbox = katana and katana:FindFirstChild("Hitbox")
-								cd = hitbox and hitbox:FindFirstChildOfClass("ClickDetector")
-								if hitbox and cd then
+								katana, hitbox, cd, prox = resolveKatana()
+								if hitbox and (cd or prox) then
 									break
 								end
 								task.wait(0.2)
 							end
-							if hitbox and hitbox:IsA("BasePart") then
-								flyTo(hitbox.Position + Vector3.new(0, 2, 0), 8, 25)
+							local anchorPos = (hitbox and hitbox:IsA("BasePart") and hitbox.Position) or approachPos
+							while API.ActivityAllowed() and not (ShouldYieldForEvent and ShouldYieldForEvent("EliteHunterController")) do
+								local ghost = nil
+								local enemies = workspace:FindFirstChild("Enemies")
+								if enemies then
+									for _, m in enemies:GetChildren() do
+										local clean = m.Name:gsub(" %b[]", "")
+										local hrp = m:FindFirstChild("HumanoidRootPart")
+										if clean == "Ghost" and CanFarmMob(m) and hrp and (hrp.Position - anchorPos).Magnitude <= 150 then
+											ghost = m
+											break
+										end
+									end
+								end
+								if not ghost then
+									break
+								end
+								SetMain("Yama | Clearing Ghosts at Waterfall")
+								CombatController.Attack(ghost, nil, nil, function()
+									return not API.ActivityAllowed()
+										or (ShouldYieldForEvent and ShouldYieldForEvent("EliteHunterController"))
+								end)
+								task.wait(0.1)
 							end
-							if cd then
-								for _ = 1, 6 do
+							katana, hitbox, cd, prox = resolveKatana()
+							local pullPos = hitbox and hitbox:IsA("BasePart") and (hitbox.Position + Vector3.new(0, 2, 0))
+							if pullPos and not flyTo(pullPos, 8, 35) then
+								return
+							end
+							if (cd or prox) and (not pullPos or CaculateDistance(pullPos) <= 25) then
+								for _ = 1, 10 do
 									if not API.ActivityAllowed() then
 										break
 									end
-									fireClick(cd)
+									if cd then
+										fireClick(cd)
+									elseif prox then
+										firePrompt(prox)
+									end
 									task.wait(0.35)
 									refreshInv()
-									if hasOwnedItem("Yama") then
+									if hasOwnedItem("Yama") or hasTool("Yama") then
 										break
 									end
 								end
@@ -12360,6 +12422,9 @@ local function Main()
 				end
 				nextProgressAt = clk() + 4
 				local ok, prog = pcall(CommF, "CDKQuest", "Progress")
+				if not ok or type(prog) ~= "table" then
+					ok, prog = pcall(CommF, "CDKQuest", "Progress", "Good")
+				end
 				if ok and type(prog) == "table" then
 					cachedProgress = prog
 					API.CdkEvilDone = (prog.Evil == 4 or prog.Evil == 3 or prog.Evil == -2)
@@ -12503,7 +12568,7 @@ local function Main()
 					return true
 				end
 				local okOpen, res = pcall(CommF, "CDKQuest", "OpenDoor")
-				if okOpen and res == "opened" then
+				if okOpen and tostring(res) == "opened" then
 					doorOpened = true
 					return true
 				end
@@ -12615,14 +12680,16 @@ local function Main()
 						local cursed = ensureCryptStreamed()
 						local breakable = cursed and cursed:FindFirstChild("Breakable")
 						local ok1, r1 = pcall(CommF, "CDKQuest", "OpenDoor")
-						if ok1 and r1 == "opened" then
+						if ok1 and tostring(r1) == "opened" then
 							doorOpened = true
 						else
 							if breakable and breakable:IsA("BasePart") then
 								flyTo(breakable.Position, 10, 45)
 							end
+							pcall(CommF, "CDKQuest", "OpenDoor")
 							local ok2, r2 = pcall(CommF, "CDKQuest", "OpenDoor", true)
-							if ok2 and r2 then
+							local ok3, r3 = pcall(CommF, "CDKQuest", "OpenDoor")
+							if (ok3 and tostring(r3) == "opened") or (ok2 and r2) then
 								doorOpened = true
 							end
 						end
@@ -12696,10 +12763,8 @@ local function Main()
 						local gem = cursed:FindFirstChild("PlacedGem")
 						if not gem or gem.Transparency ~= 0 then
 							if clk() - pedestal3At > 2 then
-								if pedestal3At == 0 then
-									pcall(CommF, "CDKQuest", "StartTrial", "Boss")
-								end
 								pedestal3At = clk()
+								pcall(CommF, "CDKQuest", "StartTrial", "Boss")
 								if ped3 then
 									promptObject(ped3, "Pedestal3")
 								end
@@ -12710,18 +12775,25 @@ local function Main()
 						local entrance = cursed and cursed:FindFirstChild("EntranceTouch")
 						if entrance and entrance:IsA("BasePart") then
 							flyTo(Vector3.new(entrance.Position.X, 605, entrance.Position.Z), 8, 45)
-							snapTouch(entrance)
+							if not snapTouch(entrance, 20) then
+								fireTouch(entrance)
+							end
 						else
 							flyTo(CRYPT_BOSS_POS, 20, 45)
 						end
 						equipItem("Yama")
 						SS.ForceSword = "Yama"
-						pcall(CommF, "CDKQuest", "SpawnBoss")
-						local waitEnd = clk() + 15
+						local waitEnd, lastTouchAt = clk() + 15, clk()
 						while API.ActivityAllowed() and clk() < waitEnd do
 							boss = getLiveBoss({ "Cursed Skeleton Boss", "Cursed Skeleton" })
 							if boss then
 								break
+							end
+							if entrance and entrance:IsA("BasePart") and clk() - lastTouchAt >= 2 then
+								lastTouchAt = clk()
+								if not snapTouch(entrance, 20) then
+									fireTouch(entrance)
+								end
 							end
 							task.wait(0.3)
 						end
@@ -12799,8 +12871,11 @@ local function Main()
 							trySea3Portal(targetPos)
 							flyTo(targetPos, 12, 60)
 							equipItem("Hallow Essence")
+							task.wait(0.25)
 							if det and det:IsA("BasePart") then
-								fireTouch(det)
+								if not snapTouch(det, 20) then
+									fireTouch(det)
+								end
 							end
 							task.wait(1)
 						end
@@ -12853,7 +12928,7 @@ local function Main()
 						end
 						local wsNpcs = workspace:FindFirstChild("NPCs")
 						local repNpcs = ReplicatedStorage:FindFirstChild("NPCs")
-						local dealerPoints, seenPoints = {}, {}
+						local dealerPoints, fallbackPoints, seenPoints = {}, {}, {}
 						local function isBoatDealer(npc)
 							return npc.Name == "Boat Dealer" or npc.Name:find("Luxury Boat Dealer", 1, true) ~= nil
 						end
@@ -12865,12 +12940,17 @@ local function Main()
 									if not seenPoints[key] then
 										seenPoints[key] = true
 										local okCheck, checkRes = pcall(CommF, "CDKQuest", "BoatQuest", npc, "Check")
-										if not okCheck or checkRes ~= false then
+										if okCheck and checkRes then
 											tins(dealerPoints, { key = key, pos = pos })
+										else
+											tins(fallbackPoints, { key = key, pos = pos })
 										end
 									end
 								end
 							end
+						end
+						if #dealerPoints == 0 then
+							dealerPoints = fallbackPoints
 						end
 						table.sort(dealerPoints, function(a, b)
 							return CaculateDistance(a.pos) < CaculateDistance(b.pos)
@@ -12968,7 +13048,11 @@ local function Main()
 			local SoulGuitar = {}
 			local GRAVESTONE_POS = Vector3.new(-8654, 140, 6167)
 			local PLACARD_POS = Vector3.new(-8800, 178, 6033)
+			local GHOST_POS = Vector3.new(-9755.66, 271.07, 6290.61)
 			local TROPHY_POS = Vector3.new(-9530.0126953125, 6.104853630065918, 6054.83349609375)
+			local function sgTimeout(pos)
+				return clmp(CaculateDistance(pos) / 150 + 40, 95, 240)
+			end
 			local BLANK_TABLETS = { "Segment6", "Segment2", "Segment8", "Segment9", "Segment5" }
 			local TROPHY_MAP = {
 				Segment1 = "Trophy1",
@@ -13125,7 +13209,12 @@ local function Main()
 					API.HuntApiTarget("fullmoon")
 				elseif step == "pray" then
 					SetMain("Soul Guitar | Praying at Gravestone (Full Moon)")
-					flyTo(GRAVESTONE_POS, 8, 90)
+					trySea3Portal(GRAVESTONE_POS)
+					if not flyTo(GRAVESTONE_POS, 12, sgTimeout(GRAVESTONE_POS)) then
+						return
+					end
+					pcall(CommF, "gravestoneEvent", 2)
+					task.wait(0.2)
 					pcall(CommF, "gravestoneEvent", 2, true)
 					nextPuzzleCheck = 0
 				elseif step == "swamp" then
@@ -13240,7 +13329,8 @@ local function Main()
 					nextPuzzleCheck = 0
 				elseif step == "gravestones" then
 					SetMain("Soul Guitar 2/5 | Placards")
-					flyTo(PLACARD_POS, 10, 60)
+					trySea3Portal(PLACARD_POS)
+					flyTo(PLACARD_POS, 10, sgTimeout(PLACARD_POS))
 					local castle = mapChild("Haunted Castle")
 					if castle then
 						local seq = {
@@ -13271,13 +13361,19 @@ local function Main()
 					nextPuzzleCheck = 0
 				elseif step == "ghost" then
 					SetMain("Soul Guitar 3/5 | Talking to Ghost")
+					trySea3Portal(GHOST_POS)
+					flyTo(GHOST_POS, 40, sgTimeout(GHOST_POS))
 					pcall(CommF, "GuitarPuzzleProgress", "Ghost")
+					task.wait(0.25)
+					pcall(CommF, "GuitarPuzzleProgress", "Ghost", true)
+					task.wait(0.5)
 					nextPuzzleCheck = 0
 				elseif step == "trophies" then
 					SetMain("Soul Guitar 4/5 | Solving Tablet & Trophies")
 					API.AllowUnderground = true
 					local okTrophy, trophyErr = xpcall(function()
-						flyTo(TROPHY_POS, 20, 60)
+						trySea3Portal(TROPHY_POS)
+						flyTo(TROPHY_POS, 20, sgTimeout(TROPHY_POS))
 						local castle = mapChild("Haunted Castle")
 						local tablet = castle and castle:FindFirstChild("Tablet")
 						local trophies = castle
@@ -13289,12 +13385,17 @@ local function Main()
 								local line, cd =
 									seg and seg:FindFirstChild("Line"),
 									seg and seg:FindFirstChildOfClass("ClickDetector")
+								local function isBlankLine()
+									return angleClose(line.Rotation.Z, 0)
+										or line.Transparency >= 0.5
+										or mabs(line.Position.X + 9707.86328125) < 0.05
+								end
 								local guard = 0
 								while
 									API.ActivityAllowed()
 									and line
 									and cd
-									and not angleClose(line.Rotation.Z, 0)
+									and not isBlankLine()
 									and guard < 12
 								do
 									fireClick(cd)
@@ -13337,7 +13438,8 @@ local function Main()
 					SetMain("Soul Guitar 5/5 | Solving Lab Pipes")
 					API.AllowUnderground = true
 					local okPipes, pipesErr = xpcall(function()
-						flyTo(TROPHY_POS, 30, 60)
+						trySea3Portal(TROPHY_POS)
+						flyTo(TROPHY_POS, 30, sgTimeout(TROPHY_POS))
 						local castle = mapChild("Haunted Castle")
 						local lab = castle and castle:FindFirstChild("Lab Puzzle")
 						local floor = lab
@@ -13400,6 +13502,10 @@ local function Main()
 					CombatController.Attack({ "Reborn Skeleton", "Living Zombie", "Demonic Soul", "Posessed Mummy" })
 				elseif step == "buy" then
 					SetMain("Soul Guitar | Purchasing Skull Guitar")
+					trySea3Portal(TROPHY_POS)
+					flyTo(TROPHY_POS, 30, sgTimeout(TROPHY_POS))
+					pcall(CommF, "soulGuitarBuy", true)
+					task.wait(0.2)
 					pcall(CommF, "soulGuitarBuy")
 					task.wait(0.5)
 					refreshInv()
