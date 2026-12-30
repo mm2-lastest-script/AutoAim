@@ -8134,7 +8134,9 @@ local function Main()
 			local target = Config.FragmentBoss == "Tyrant" and "tyrantoftheskies" or "cakeprince"
 			if API.ApiTargetCooling and API.ApiTargetCooling(target) then return nil end
 			if Config.Hop and Config.Hop.Enable == false and not (API.FindTargetInZone and API.FindTargetInZone(target)) then return nil end
-			if (not Config.Items or Config.Items.Yama ~= false) and not hasOwnedItem("Yama")
+			local targetLiveHere = (API.FindTargetInZone and API.FindTargetInZone(target) ~= nil)
+				or (target == "tyrantoftheskies" and RS:FindFirstChild("Tyrant of the Skies") ~= nil)
+			if not targetLiveHere and (not Config.Items or Config.Items.Yama ~= false) and not hasOwnedItem("Yama")
 				and API.FindLiveElite and API.FindLiveElite() ~= nil then return nil end
 			return target
 		end
