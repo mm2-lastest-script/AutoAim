@@ -9414,7 +9414,7 @@ local function Main()
 			local limit = distLimit or 12
 			local deadline = clk() + (timeoutSec or 90)
 			local epoch, character = API.ActivityEpoch, LocalPlayer.Character
-			local intent = Modules.ApiHop and Modules.ApiHop.ArrivalIntent
+			local intent = API.Modules and API.Modules.ApiHop and API.Modules.ApiHop.ArrivalIntent
 			if intent and intent.owner == API.CurrentTask and intent.epoch == epoch and intent.character == character then
 				intent.deadline = mmax(intent.deadline or 0, deadline + 5)
 			end
