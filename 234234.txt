@@ -15,7 +15,11 @@ local function normalizeFruitKey(name)
 			s = half
 		end
 	end
-	return s:gsub("[%s%-_]+", ""):lower()
+	local k = s:gsub("[%s%-_]+", ""):lower()
+	if k == "chop" then
+		return "blade"
+	end
+	return k
 end
 local env = type(getgenv) == "function" and getgenv() or _G
 local function BuildInternalConfig()
@@ -45,6 +49,8 @@ local function BuildInternalConfig()
 		BuyStuffs = enabled(u, "Buy Stuffs"),
 		AutoSpawnRipIndra = enabled(u, "Auto Spawn rip_indra"),
 		AutoSpawnDoughKing = enabled(u, "Auto Spawn Dough King"),
+		AutoDoubleDamage = enabled(u, "Double Damage"),
+		DefenseTarget = tonumber(u["Defense Target"]) or 1500,
 		EatFruit = type(u["Eat Fruit"]) == "string" and u["Eat Fruit"] or "",
 		SnipeFruit = type(u["Snipe Fruit"]) == "string" and u["Snipe Fruit"] or "",
 		ThirdSeaFruits = type(u["Fruit to use for auto third sea"]) == "table"
@@ -693,20 +699,35 @@ local function Main()
 			return
 		end
 		local W = {}
-		local a
 		for _, h in LocalPlayer.Data.Stats:GetChildren() do
 			if h and h:FindFirstChild("Level") then
 				W[h.Name] = h.Level.Value
 			end
 		end
-		if (W.Melee or 0) < MaxLevel then
-			a = "Melee"
-		elseif (W.Defense or 0) < MaxLevel then
-			a = "Defense"
-		else
-			a = "Sword"
+		local remaining = pts.Value
+		local defTarget = clmp(tonumber(Config.DefenseTarget) or 1500, 1, MaxLevel)
+		local order = {
+			{ "Melee", MaxLevel },
+			{ "Defense", defTarget },
+			{ "Demon Fruit", MaxLevel },
+			{ "Defense", MaxLevel },
+			{ "Sword", MaxLevel },
+		}
+		for _, step in order do
+			if remaining <= 0 then
+				break
+			end
+			local stat, cap = step[1], step[2]
+			local cur = W[stat] or 0
+			if cur < cap then
+				local spend = mmin(remaining, cap - cur)
+				if spend > 0 then
+					CommF("AddPoint", stat, spend)
+					W[stat] = cur + spend
+					remaining -= spend
+				end
+			end
 		end
-		CommF("AddPoint", a, 999)
 	end
 	function RefreshPlayerData()
 		for _, value in LocalPlayer.Data:GetChildren() do
@@ -1302,7 +1323,19 @@ local function Main()
 		local bestReq = 0
 		local selected
 		for X, w in J.Quests do
-			if not J.BlacklistedQuestIds[X] and type(w) == "table" and w[1] and w[1].LevelReq then
+			if
+				not J.BlacklistedQuestIds[X]
+				and not (
+					SeaIndex == 3
+					and type(X) == "string"
+					and ssub(X, 1, 14) == "SubmergedQuest"
+					and API.IsSubmergedUnlocked
+					and not API.IsSubmergedUnlocked()
+				)
+				and type(w) == "table"
+				and w[1]
+				and w[1].LevelReq
+			then
 				if w[1].LevelReq >= bestReq and w[1].LevelReq <= SS.PlayerData.Level then
 					bestReq = w[1].LevelReq
 					selected = w
@@ -1499,17 +1532,98 @@ local function Main()
 	end
 	local W = {}
 	local h = {}
+	function API.HasLeftClickFruit()
+		local d = LocalPlayer:FindFirstChild("Data")
+		local df = d and d:FindFirstChild("DevilFruit")
+		local dfKey = normalizeFruitKey(df and df.Value or "")
+		if
+			dfKey == "blade"
+			or dfKey == "kitsune"
+			or dfKey == "trex"
+			or dfKey == "gas"
+			or dfKey == "yeti"
+			or dfKey == "venom"
+			or dfKey == "dragon"
+		then
+			return true
+		end
+		for _, box in { LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character } do
+			for _, t in box and box:GetChildren() or {} do
+				if t:IsA("Tool") and t.ToolTip == "Blox Fruit" and t:FindFirstChild("LeftClickRemote") then
+					return true
+				end
+			end
+		end
+		return false
+	end
+	function API.EffectiveEatFruitKey(rawConfig)
+		local explicit = normalizeFruitKey(rawConfig ~= nil and rawConfig or Config.EatFruit)
+		if explicit ~= "" then
+			return explicit
+		end
+		if Config.AutoDoubleDamage == false then
+			return ""
+		end
+		local d = LocalPlayer:FindFirstChild("Data")
+		local df = d and d:FindFirstChild("DevilFruit")
+		local curKey = normalizeFruitKey(df and df.Value or "")
+		if curKey == "buddha" or API.HasLeftClickFruit() then
+			return ""
+		end
+		return "blade"
+	end
 	function GetAllBladeHits()
 		local hits = {}
-		local root = currentRoot()
+		local char = LocalPlayer.Character
+		local root = getRoot(char)
 		local enemies = workspace:FindFirstChild("Enemies")
 		if not root or not enemies then
 			return hits
 		end
+		local cu = API._combatUtil
+		if cu == nil then
+			local okCu, modCu = pcall(function()
+				local m = RS:FindFirstChild("Modules")
+				local cm = m and m:FindFirstChild("CombatUtil")
+				return cm and require(cm) or false
+			end)
+			cu = (okCu and type(modCu) == "table") and modCu or false
+			API._combatUtil = cu
+		end
+		local ownSum = char and char:FindFirstChild("Summoner")
+		local ownSumPlr = ownSum and ownSum.Value
+		local radius = 80
 		for _, mob in enemies:GetChildren() do
-			if CanFarmMob(mob) and (mob.HumanoidRootPart.Position - root.Position).Magnitude <= 65 then
-				tins(hits, mob)
+			if not CanFarmMob(mob) or mob == char then
+				continue
 			end
+			if ownSumPlr and mob == ownSumPlr.Character then
+				continue
+			end
+			local mobSum = mob:FindFirstChild("Summoner")
+			if mobSum and mobSum.Value == LocalPlayer then
+				continue
+			end
+			local hrp = mob:FindFirstChild("HumanoidRootPart")
+			if not hrp then
+				continue
+			end
+			local sizeX = hrp.Size.X * 0.5
+			local inRange = (hrp.Position - root.Position).Magnitude <= radius + sizeX
+			if not inRange and hrp.Size.Y > 5 then
+				local lowPos = (hrp.CFrame * CFrame.new(0, -hrp.Size.Y * 1.5 + 3, 0)).Position
+				inRange = (lowPos - root.Position).Magnitude <= 10 + radius + sizeX
+			end
+			if not inRange then
+				continue
+			end
+			if cu and cu.IsVulnerable then
+				local okV, vuln = pcall(cu.IsVulnerable, cu, mob)
+				if okV and vuln == false then
+					continue
+				end
+			end
+			tins(hits, mob)
 		end
 		return hits
 	end
@@ -1533,11 +1647,13 @@ local function Main()
 		end
 		local char = LocalPlayer.Character
 		local human = getHum(char)
+		local stun = char and char:FindFirstChild("Stun")
 		local tool = char and char:FindFirstChildOfClass("Tool")
 		local wt = tool and tool:GetAttribute("WeaponType")
 		if
 			not human
 			or human.Health <= 0
+			or (stun and stun.Value ~= 0)
 			or not tool
 			or (wt ~= "Melee" and wt ~= "Sword" and tool.ToolTip ~= "Melee" and tool.ToolTip ~= "Sword")
 		then
@@ -1547,15 +1663,133 @@ local function Main()
 		for _, L in targets do
 			local hrp = L and L.Parent and L:FindFirstChild("HumanoidRootPart")
 			if hrp and CanFarmMob(L) then
-				tins(hitList, { L, L:FindFirstChild("Head") or hrp })
+				tins(hitList, { L, L:FindFirstChild("Head") or L:FindFirstChild("UpperTorso") or hrp })
 			end
 		end
 		if #hitList > 0 then
 			API.EnsureSimRadius(false)
 			local first = trem(hitList, 1)
-			w:FireServer(0.4)
+			w:FireServer(0)
 			D:FireServer(first[2], hitList)
 		end
+	end
+	function API.TryDoubleDamage()
+		if Config.AutoDoubleDamage == false or not API.ActivityAllowed() or API.EatFruitBusy or API.MeleeBuying then
+			return false
+		end
+		local now = clk()
+		if now - (API._lastFruitAtk or 0) < 0.12 then
+			return false
+		end
+		local char = LocalPlayer.Character
+		local playerRoot = getRoot(char)
+		local human = getHum(char)
+		local stun = char and char:FindFirstChild("Stun")
+		local heldTool = char and char:FindFirstChildOfClass("Tool")
+		local wt = heldTool and heldTool:GetAttribute("WeaponType")
+		if
+			not playerRoot
+			or not human
+			or human.Health <= 0
+			or (stun and stun.Value ~= 0)
+			or not heldTool
+			or (wt ~= "Melee" and wt ~= "Sword" and heldTool.ToolTip ~= "Melee" and heldTool.ToolTip ~= "Sword")
+		then
+			return false
+		end
+		local bp = LocalPlayer:FindFirstChild("Backpack")
+		if not bp then
+			return false
+		end
+		local fruit, remote
+		for _, t in bp:GetChildren() do
+			if t:IsA("Tool") and t.ToolTip == "Blox Fruit" then
+				local r = t:FindFirstChild("LeftClickRemote")
+				if r then
+					fruit, remote = t, r
+					break
+				end
+			end
+		end
+		if not remote or fruit.Parent == char then
+			return false
+		end
+		local enemies = workspace:FindFirstChild("Enemies")
+		if not enemies then
+			return false
+		end
+		local cu = API._combatUtil
+		local function validMobRoot(mob)
+			if not mob or not mob.Parent or not CanFarmMob(mob) then
+				return nil
+			end
+			local mRoot = mob.PrimaryPart or mob:FindFirstChild("HumanoidRootPart")
+			local mHum = getHum(mob)
+			if not mRoot or not mHum or mHum.Health <= 0 or mHum.MaxHealth <= 0 then
+				return nil
+			end
+			if (mRoot.Position - playerRoot.Position).Magnitude >= 70 then
+				return nil
+			end
+			if cu and cu.IsVulnerable then
+				local okV, vuln = pcall(cu.IsVulnerable, cu, mob)
+				if okV and vuln == false then
+					return nil
+				end
+			end
+			return mRoot, mHum
+		end
+		local targetRoot, targetHum = validMobRoot(MonResult)
+		if not targetRoot then
+			local bestDist = 70
+			for _, mob in enemies:GetChildren() do
+				local mRoot, mHum = validMobRoot(mob)
+				if mRoot then
+					local d = (mRoot.Position - playerRoot.Position).Magnitude
+					if d < bestDist then
+						bestDist, targetRoot, targetHum = d, mRoot, mHum
+					end
+				end
+			end
+		end
+		if not targetRoot or not targetHum then
+			return false
+		end
+		-- Stop fruit M1 at <= 20% HP (on target or any mob in the bring pile) so Melee/Sword gets the mastery last-hit.
+		if (targetHum.Health / targetHum.MaxHealth) <= 0.20 then
+			return false
+		end
+		for _, mob in enemies:GetChildren() do
+			if CanFarmMob(mob) then
+				local mRoot = mob:FindFirstChild("HumanoidRootPart")
+				local mHum = getHum(mob)
+				if
+					mRoot
+					and mHum
+					and mHum.Health > 0
+					and mHum.MaxHealth > 0
+					and (mRoot.Position - targetRoot.Position).Magnitude <= 25
+					and (mHum.Health / mHum.MaxHealth) <= 0.20
+				then
+					return false
+				end
+			end
+		end
+		local direction = targetRoot.Position - playerRoot.Position
+		if direction.Magnitude <= 0 then
+			return false
+		end
+		API._lastFruitAtk = now
+		if fruit.Name == "Venom-Venom" and not char:FindFirstChild("HydraRig") then
+			local combo = (now - (API._fruitComboAt or 0) < 1) and ((API._fruitCombo or 0) % 3 + 1) or 1
+			API._fruitCombo = combo
+			API._fruitComboAt = now
+			remote:FireServer("Hold", combo)
+			remote:FireServer("Release", targetRoot.Position)
+		else
+			remote:FireServer(direction.Unit, 1)
+		end
+		return true
 	end
 	function h:Attack()
 		hitModels(GetAllBladeHits())
@@ -1587,14 +1821,15 @@ local function Main()
 		end
 		API.EnsureSimRadius(false)
 		return pcall(function()
-			w:FireServer(0.4)
+			w:FireServer(0)
 			D:FireServer(part)
 		end)
 	end
 	task.spawn(function()
-		while Running() and task.wait(0.08) do
+		while Running() and task.wait(0.05) do
 			if _G.FastAttack == os.time() then
 				pcall(h.Attack, h)
+				pcall(API.TryDoubleDamage)
 			end
 		end
 	end)
@@ -2244,6 +2479,7 @@ local function Main()
 			end
 			return
 		end
+		local skippedSea2Key = nil
 		for index, name in MeleesTable do
 			local data, id = MeleePrices[name], MeleesId[index]
 			if not data then
@@ -2253,18 +2489,40 @@ local function Main()
 				nextElectroBuyCheck = clk() + 15
 				BuyMelee(id, true)
 			end
+			local mastery = SS.Melees[name]
+			if
+				SeaIndex == 3
+				and not mastery
+				and (name == "Death Step" or name == "Sharkman Karate")
+				and API.IsSea3MeleeKeyUnlocked
+				and not API.IsSea3MeleeKeyUnlocked(name)
+			then
+				skippedSea2Key = skippedSea2Key or name
+				continue
+			end
 			if name == "Dragon Talon" and not IsFireEssenceGave then
 				if clk() >= nextTalonCheck then
 					nextTalonCheck = clk() + 10
 					IsFireEssenceGave = type(CommF("BuyDragonTalon", true)) == "number"
 				end
 				if not IsFireEssenceGave then
-					SetSub("Waiting for Fire Essence")
+					if skippedSea2Key then
+						API.NeedSea2MeleeKeys = skippedSea2Key
+						SetSub("Need Sea 2 key for " .. skippedSea2Key)
+					else
+						API.NeedSea2MeleeKeys = nil
+						SetSub("Waiting for Fire Essence")
+					end
 					return
 				end
 			end
-			local mastery = SS.Melees[name]
 			if name == "Godhuman" and not mastery then
+				if skippedSea2Key then
+					API.NeedSea2MeleeKeys = skippedSea2Key
+					SetSub("Need Sea 2 key for " .. skippedSea2Key)
+					return
+				end
+				API.NeedSea2MeleeKeys = nil
 				if not API.InventoryKnown then
 					return
 				end
@@ -2277,6 +2535,7 @@ local function Main()
 				continue
 			end
 			if mastery then
+				API.NeedSea2MeleeKeys = nil
 				SetSub("Farming mastery for " .. name .. " (" .. mastery .. " / " .. data.NextLevelRequirement .. ")")
 				if not API.HasSelectedMelee(name) then
 					BuyMelee(id)
@@ -2285,15 +2544,18 @@ local function Main()
 			end
 			for currency, price in data.Price do
 				if (SS.PlayerData[currency] or 0) < price then
+					API.NeedSea2MeleeKeys = nil
 					SetSub("Farming " .. currency .. " (" .. price .. ") for " .. name)
 					return
 				end
 			end
 			if not API.HasSelectedMelee(name) then
+				API.NeedSea2MeleeKeys = nil
 				BuyMelee(id)
 				return
 			end
 		end
+		API.NeedSea2MeleeKeys = skippedSea2Key
 	end)
 	FH.ColosseumPuzzle:RegisterMethod("Refresh", function()
 		local controller = FH.ColosseumPuzzle
@@ -2459,7 +2721,7 @@ local function Main()
 		FH.RaidController:Set("CurrentChip", "Flame")
 	end)
 	FH.RaidController:RegisterMethod("GetRaidableFruit", function()
-		local eatKey = normalizeFruitKey(Config.EatFruit)
+		local eatKey = API.EffectiveEatFruitKey and API.EffectiveEatFruitKey() or normalizeFruitKey(Config.EatFruit)
 		local fruit, count = nil, 0
 		for _, row in SS.Backpack do
 			if
@@ -2605,10 +2867,11 @@ local function Main()
 	local function PreviousHeroReady()
 		local data = LocalPlayer.Data
 		local price = MeleePrices["Electric Claw"].Price
+		local deathLocked = API.IsSea3MeleeKeyUnlocked and not API.IsSea3MeleeKeyUnlocked("Death Step")
 		if
 			SeaIndex ~= 3
 			or SS.Melees["Electric Claw"]
-			or (data.Level.Value < 1775 and (SS.Melees["Death Step"] or 0) < 400)
+			or (data.Level.Value < 1775 and (SS.Melees["Death Step"] or 0) < 400 and not deathLocked)
 			or (SS.Melees.Electro or 0) < 400
 			or data.Beli.Value < price.Beli
 			or data.Fragments.Value < price.Fragments
@@ -4178,6 +4441,43 @@ local function Main()
 		subSpeakRemote = subSpeakRemote or require(RS.Modules.Net):RemoteFunction("SubmarineWorkerSpeak")
 		return Invoke(subSpeakRemote, arg)
 	end
+	function API.SubmarineTransport(...)
+		API._subTransRemote = API._subTransRemote or require(RS.Modules.Net):RemoteFunction("SubmarineTransportation")
+		return Invoke(API._subTransRemote, ...)
+	end
+	function API.InvalidateSubmergedUnlock()
+		API._subUnlockAt = 0
+		if API._subUnlocked ~= true then
+			API._subUnlocked = nil
+		end
+	end
+	function API.IsSubmergedUnlocked(force)
+		if SeaIndex ~= 3 then
+			return false
+		end
+		local char = LocalPlayer.Character
+		local root = getRoot(char)
+		if root and IsInSubmerged(root.Position) then
+			API._subUnlocked = true
+			return true
+		end
+		if API._subUnlocked == true then
+			return true
+		end
+		if not force and clk() < (API._subUnlockAt or 0) then
+			return API._subUnlocked == true
+		end
+		API._subUnlockAt = clk() + 30
+		local ok, res = pcall(subSpeak, "AskKilledTikiBoss")
+		if ok and res == true then
+			API._subUnlocked = true
+			return true
+		elseif ok and res == false then
+			API._subUnlocked = false
+			return false
+		end
+		return API._subUnlocked == true
+	end
 	IsInSubmerged = function(pos)
 		if SeaIndex ~= 3 or not pos then
 			return false
@@ -4362,12 +4662,46 @@ local function Main()
 		end
 		if not raidActive and SeaIndex == 3 and IsInSubmerged(cf.Position) ~= IsInSubmerged(root.Position) then
 			if IsInSubmerged(cf.Position) then
-				local boat = FindSubmarineNpc("Submarine Worker", CFrame.new(-16269, 23, 1371))
-				if (root.Position - boat.Position).Magnitude > 60 then
-					farmDestination = boat + Vector3.new(0, 5, 3)
+				if not API.IsSubmergedUnlocked() then
+					if API.QuestApproach and ssub(tostring(API.QuestApproach.id), 1, 14) == "SubmergedQuest" then
+						API.QuestApproach = nil
+					end
+					pcall(function()
+						J:RefreshQuest()
+					end)
+					ClearFarmMove()
+					return
+				end
+				local boat = FindSubmarineNpc("Submarine Worker", CFrame.new(-16269.408, 23.98, 1371.662))
+				if (root.Position - boat.Position).Magnitude > 18 then
+					farmDestination = boat + Vector3.new(0, 3, 3)
 					return
 				elseif clk() - previousPortal > 4 then
 					previousPortal = clk()
+					local okAsk, canEnter = pcall(subSpeak, "AskKilledTikiBoss")
+					if okAsk and canEnter == false then
+						API._subUnlocked = false
+						API._subUnlockAt = clk() + 30
+						if API.QuestApproach and ssub(tostring(API.QuestApproach.id), 1, 14) == "SubmergedQuest" then
+							API.QuestApproach = nil
+						end
+						pcall(function()
+							J:RefreshQuest()
+						end)
+						ClearFarmMove()
+						return
+					end
+					pcall(function()
+						local c = RS:FindFirstChild("Controllers")
+						local ms = c and c:FindFirstChild("MapServices")
+						local mod = ms and ms:FindFirstChild("SubmergedIslandController")
+						if mod then
+							local sic = require(mod)
+							if type(sic) == "table" and sic.LoadMap and (not sic.IsMapInWorkspace or not sic:IsMapInWorkspace()) then
+								sic:LoadMap()
+							end
+						end
+					end)
 					pcall(subSpeak, "TravelToSubmergedIsland")
 					ClearFarmMove()
 					return
@@ -4376,7 +4710,9 @@ local function Main()
 					return
 				end
 			else
-				if LocalPlayer:GetAttribute("ExactLocation") == "Submerged Island" then
+				local spObj = LocalPlayer:FindFirstChild("Data") and LocalPlayer.Data:FindFirstChild("LastSpawnPoint")
+				local spInSubmerged = spObj and sfind(tostring(spObj.Value), "Submerged", 1, true) ~= nil
+				if LocalPlayer:GetAttribute("ExactLocation") == "Submerged Island" and not spInSubmerged then
 					if IsInGuideCombat() then
 						ClearFarmMove()
 						return
@@ -4388,17 +4724,17 @@ local function Main()
 					ClearFarmMove()
 					return
 				end
-				local worker2 = FindSubmarineNpc("Submarine Worker2", nil)
+				local worker2 = FindSubmarineNpc("Submarine Worker2", CFrame.new(11427.919, -2156.364, 9726.24))
 				if worker2 then
-					if (root.Position - worker2.Position).Magnitude > 60 then
-						farmDestination = worker2 + Vector3.new(0, 5, 3)
+					if (root.Position - worker2.Position).Magnitude > 18 then
+						farmDestination = worker2 + Vector3.new(0, 3, 3)
 						return
 					elseif IsInGuideCombat() then
 						ClearFarmMove()
 						return
 					elseif clk() - previousPortal > 4 then
 						previousPortal = clk()
-						pcall(subSpeak, "TravelToSurface")
+						pcall(API.SubmarineTransport, "InitiateTeleport", "Tiki Outpost")
 					end
 				end
 				ClearFarmMove()
@@ -5788,15 +6124,15 @@ local function Main()
 				local _, doorState = libraryDoor()
 				local response = CommF("BuyDeathStep", true)
 				result.deathResponse = tostring(response)
-				death = (response == 1) or (doorState == "door absent")
-				if response == 1 then
+				death = (type(response) == "number") or (doorState == "door absent")
+				if type(response) == "number" then
 					local row = {
 						at = os.time(),
 						response = tostring(response),
 						responseType = typeof(response),
 						confirmed = true,
 						door = doorState,
-						status = "Death Step owned",
+						status = response == 1 and "Death Step owned" or "Death Step library unlocked",
 					}
 					API.ProgressKeys["Library Key"] = row
 					Storage:Set("KeyReceipt:Library Key", row)
@@ -6513,7 +6849,7 @@ local function Main()
 	local storeAttempts = setmetatable({}, { __mode = "k" })
 	local function StoreFruit(probe)
 		SS.UnstorableFruits = SS.UnstorableFruits or {}
-		local eatTargetKey = normalizeFruitKey(Config.EatFruit)
+		local eatTargetKey = API.EffectiveEatFruitKey and API.EffectiveEatFruitKey() or normalizeFruitKey(Config.EatFruit)
 		local currentDfKey = normalizeFruitKey(
 			LocalPlayer.Data and LocalPlayer.Data.DevilFruit and LocalPlayer.Data.DevilFruit.Value or ""
 		)
@@ -7304,7 +7640,7 @@ local function Main()
 			return reserve, false
 		end
 		if needExpRoll then
-			local expGoal = LocalPlayer.Data.Level.Value >= 2025 and (tonumber(Config.BonesTarget) or 2500) or 1000
+			local expGoal = tonumber(Config.BonesTarget) or 3000
 			return mmax(reserve + 500, expGoal), true
 		end
 		if clk() < rollsExhaustedUntil then
@@ -7391,18 +7727,15 @@ local function Main()
 		if not needTalon and not needCdkHallow and not needExpRoll then
 			return false
 		end
-		if UpdateBonesFill(invCount("Bones")) then
-			return false
-		end
-		return clk() >= nextBoneCheck and invCount("Bones") >= bonesReserve() + 50
+		local count = invCount("Bones")
+		UpdateBonesFill(count)
+		return clk() >= nextBoneCheck and count >= bonesReserve() + 50
 	end
 	function API.RollBones()
 		local needTalon, _, needCdkHallow, needExpRoll = bonesPurpose()
+		local currentCount = invCount("Bones")
+		UpdateBonesFill(currentCount)
 		if not needTalon and not needCdkHallow and not needExpRoll then
-			UpdateBonesFill(invCount("Bones"))
-			return
-		end
-		if UpdateBonesFill(invCount("Bones")) then
 			return
 		end
 		nextBoneCheck = clk() + 30
@@ -7446,7 +7779,9 @@ local function Main()
 		if raidStart and fragmentsBefore and API.RecordRaidExternalFragments then
 			API.RecordRaidExternalFragments(fragments.Value - fragmentsBefore, raidStart)
 		end
-		local spent = mmax(0, count - invCount("Bones"))
+		local afterCount = invCount("Bones")
+		UpdateBonesFill(afterCount)
+		local spent = mmax(0, count - afterCount)
 		if spent >= 50 then
 			nextBoneCheck = clk() + 2
 		end
@@ -7482,11 +7817,63 @@ local function Main()
 			SharkmanKarate = { -2599.62183, 238.198334, -10315.998 },
 		}
 		local sea3Teachers = {
-			DeathStep = { -4999.23, 314.01, -3221.57 },
-			ElectricClaw = { -10371.47, 330.76, -10131.42 },
+			BlackLeg = { -5045.602, 370.011, -3182.305 },
+			Electro = { -4996.052, 313.214, -3201.824 },
+			FishmanKarate = { -5023.909, 371.03, -3191.458 },
+			DragonClaw = { -4981.162, 370.011, -3208.339 },
+			Superhuman = { -5004.721, 370.423, -3198.915 },
+			DeathStep = { -4999.23, 314.014, -3221.572 },
+			SharkmanKarate = { -4971.206, 313.887, -3223.079 },
+			ElectricClaw = { -10371.472, 330.764, -10131.42 },
 			DragonTalon = { 5661.90, 1210.88, 863.18 },
-			Godhuman = { -13774.09, 333.73, -9879.91 },
+			Godhuman = { -13774.091, 333.733, -9879.907 },
 		}
+		function API.IsSea3MeleeKeyUnlocked(name)
+			if SeaIndex ~= 3 or (name ~= "Death Step" and name ~= "Sharkman Karate") then
+				return true
+			end
+			if SS.Melees[name] ~= nil or SS.Backpack[name] ~= nil then
+				return true
+			end
+			if name == "Death Step" and (SS.Melees["Black Leg"] or 0) < 400 then
+				return true
+			end
+			local keyName = name == "Death Step" and "Library Key" or "Water Key"
+			local rec = API.ProgressKeys and API.ProgressKeys[keyName]
+			if rec and rec.confirmed == true then
+				return true
+			end
+			local cache = API._sea3KeyCache
+			if not cache then
+				cache = {}
+				API._sea3KeyCache = cache
+			end
+			local entry = cache[name]
+			if entry and (entry.unlocked == true or clk() < entry.nextAt) then
+				return entry.unlocked == true
+			end
+			local remoteArg = name == "Death Step" and "BuyDeathStep" or "BuySharkmanKarate"
+			local ok, res = pcall(CommF, remoteArg, true)
+			local unlocked = ok
+				and (
+					(name == "Death Step" and type(res) == "number")
+					or (name == "Sharkman Karate" and Support.SharkmanUnlocked(res))
+				)
+			cache[name] = { unlocked = unlocked == true, nextAt = clk() + 30, response = tostring(res) }
+			if unlocked then
+				local row = {
+					at = os.time(),
+					response = tostring(res),
+					responseType = typeof(res),
+					confirmed = true,
+					status = name .. " unlocked in Sea 3",
+				}
+				API.ProgressKeys[keyName] = row
+				Storage:Set("KeyReceipt:" .. keyName, row)
+				Storage:Save()
+			end
+			return unlocked == true
+		end
 		local function localTeacher(name)
 			local npcs = workspace:FindFirstChild("NPCs")
 			return npcs
@@ -7708,6 +8095,17 @@ local function Main()
 			end
 			if id == "Electro" and not API.ElectroUnlocked then
 				previousBuy(id, query, ...)
+				error(blocked, 0)
+			end
+			if
+				SeaIndex == 3
+				and not owned
+				and (id == "DeathStep" or id == "SharkmanKarate")
+				and API.IsSea3MeleeKeyUnlocked
+				and not API.IsSea3MeleeKeyUnlocked(name)
+			then
+				retries[id] = clk() + 30
+				SetSub(name .. " | Sea 2 key required")
 				error(blocked, 0)
 			end
 			beginMeleeAction()
@@ -8082,7 +8480,7 @@ local function Main()
 			if type(unstorableMap) ~= "table" then
 				return nil
 			end
-			local eatKey = normalizeFruitKey(Config.EatFruit)
+			local eatKey = API.EffectiveEatFruitKey and API.EffectiveEatFruitKey() or normalizeFruitKey(Config.EatFruit)
 			local trevorPending = not FH.Trevor:Get("IsCompleted")
 			for _, container in { LocalPlayer:FindFirstChild("Backpack"), LocalPlayer.Character } do
 				for _, tool in container and container:GetChildren() or {} do
@@ -8215,6 +8613,15 @@ local function Main()
 							local style = MeleePrices[name]
 							if not style then break end
 							local mastery = SS.Melees[name]
+							if
+								SeaIndex == 3
+								and not mastery
+								and (name == "Death Step" or name == "Sharkman Karate")
+								and API.IsSea3MeleeKeyUnlocked
+								and not API.IsSea3MeleeKeyUnlocked(name)
+							then
+								continue
+							end
 							if mastery and mastery >= style.NextLevelRequirement then
 								if name == "Godhuman" then break end
 								continue
@@ -11023,6 +11430,14 @@ local function Main()
 					CombatController.Attack(mob, nil, nil, function()
 						return target ~= API.FragmentBossTarget() or not API.ActivityAllowed()
 					end)
+					if target == "tyrantoftheskies" and API.InvalidateSubmergedUnlock then
+						API.InvalidateSubmergedUnlock()
+						pcall(function()
+							if API.IsSubmergedUnlocked and API.IsSubmergedUnlocked(true) then
+								J:RefreshQuest()
+							end
+						end)
+					end
 				end
 				if epoch == API.ActivityEpoch and owner == API.CurrentTask then API.ClearArrivalIntent(target, owner) end
 				refreshInv()
@@ -12148,6 +12563,16 @@ local function Main()
 							return { kind = "longma", mob = longma }
 						end
 					end
+					if
+						LocalPlayer.Data.Level.Value >= 2600
+						and API.IsSubmergedUnlocked
+						and not API.IsSubmergedUnlocked()
+					then
+						local tyrant = FindTargetInZone("tyrantoftheskies")
+						if tyrant then
+							return { kind = "tyrant_unlock", mob = tyrant }
+						end
+					end
 				end)
 				oppCtrl:RegisterMethod("Start", function(info)
 					if type(info) ~= "table" then
@@ -12169,6 +12594,17 @@ local function Main()
 						SetMain("Tushita | Defeating Longma")
 						CombatController.Attack(info.mob)
 						refreshInv()
+					elseif info.kind == "tyrant_unlock" then
+						SetMain("Submerged Unlock | Defeating Tyrant of the Skies")
+						CombatController.Attack(info.mob)
+						refreshInv()
+						if API.InvalidateSubmergedUnlock then
+							API.InvalidateSubmergedUnlock()
+							pcall(API.IsSubmergedUnlocked, true)
+						end
+						pcall(function()
+							J:RefreshQuest()
+						end)
 					end
 				end)
 			end
@@ -13606,7 +14042,9 @@ local function Main()
 			local backCtrl = FH.Sea2BacktrackFarm:Register()
 			local function backtracking()
 				return Storage:Get("Sea2MaterialBacktrack") == true
-					or Storage:Get("NeedEctoplasmForGuitar") == true or Storage:Get("NeedDarkFragForGuitar") == true
+					or Storage:Get("NeedEctoplasmForGuitar") == true
+					or Storage:Get("NeedDarkFragForGuitar") == true
+					or Storage:Get("NeedSea2MeleeKeys") == true
 			end
 			local function missingSea2(skipCooling)
 				local needGuitar = needsGuitarMaterials()
@@ -13648,6 +14086,18 @@ local function Main()
 				return SeaIndex == 2 and backtracking() and (not API.InventoryKnown or missingSea2(false) ~= nil)
 			end
 			backCtrl:RegisterMethod("Refresh", function()
+				if SeaIndex == 3 then
+					if
+						API.InventoryKnown
+						and API.NeedSea2MeleeKeys
+						and not KeyMustStay()
+						and not API.InCdkDimension
+						and not (API.IsRaidBusy and API.IsRaidBusy())
+					then
+						return "to_sea2_keys"
+					end
+					return nil
+				end
 				if SeaIndex ~= 2 or not API.InventoryKnown or not backtracking() then return nil end
 				local item = missingSea2(true)
 				if item then return item end
@@ -13655,7 +14105,21 @@ local function Main()
 				if API.Sea2UnlocksReady and not API.Sea2UnlocksReady() then return nil end
 				return "return"
 			end)
-			backCtrl:RegisterMethod("Start", function()
+			backCtrl:RegisterMethod("Start", function(step)
+				if step == "to_sea2_keys" and SeaIndex == 3 then
+					Storage:Set("NeedSea2MeleeKeys", true)
+					Storage:Set("Sea2MaterialBacktrack", true)
+					Storage:Save()
+					if clk() < (API.NextTravelAt or 0) then
+						SetMain("Sea 2 Keys | Waiting Sea Travel Cooldown")
+						task.wait(1)
+						return
+					end
+					SetMain("Sea 2 Keys | Returning to Sea 2 for " .. tostring(API.NeedSea2MeleeKeys))
+					pcall(CommF, "TravelDressrosa")
+					task.wait(1)
+					return
+				end
 				local item, row = missingSea2(true)
 				if item == "Dark Fragment" then
 					return Modules.Darkbeard.RunHunt()
@@ -13675,6 +14139,7 @@ local function Main()
 				Storage:Set("Sea2MaterialBacktrack", nil)
 				Storage:Set("NeedEctoplasmForGuitar", nil)
 				Storage:Set("NeedDarkFragForGuitar", nil)
+				Storage:Set("NeedSea2MeleeKeys", nil)
 				Storage:Save()
 			end
 			return SoulGuitar
@@ -13731,7 +14196,8 @@ local function Main()
 			end
 			onCleanup(clearEatGuard)
 			local function tryEatFruit()
-				local targetKey = normalizeFruitKey(Config.EatFruit)
+				local targetKey = API.EffectiveEatFruitKey and API.EffectiveEatFruitKey(Config.EatFruit)
+					or normalizeFruitKey(Config.EatFruit)
 				if
 					targetKey == ""
 					or eatBusy
@@ -13811,7 +14277,8 @@ local function Main()
 				return ok
 			end
 			local function trySnipeFruit()
-				local snipeKey = normalizeFruitKey(Config.SnipeFruit)
+				local snipeKey = API.EffectiveEatFruitKey and API.EffectiveEatFruitKey(Config.SnipeFruit)
+					or normalizeFruitKey(Config.SnipeFruit)
 				if snipeKey == "" or clk() < nextSnipeAt or currentDfKey() == snipeKey then
 					return false
 				end
