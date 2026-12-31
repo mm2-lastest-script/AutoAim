@@ -3039,7 +3039,7 @@ local function Main()
 			tryCraft()
 			if API.HasTool and API.HasTool("God's Chalice") then
 				local crafter = SS.NPCs["Sweet Crafter"]
-				local crafterPos = (crafter and crafter:GetPivot().Position) or Vector3.new(-109, 25, -12095)
+				local crafterPos = (crafter and crafter:GetPivot().Position) or Vector3.new(223.161, 23.592, -12770.231)
 				local deadline = clk() + 30
 				while API.ActivityAllowed() and CaculateDistance(crafterPos) > 12 and clk() < deadline do
 					TweenController.Create(crafterPos + Vector3.new(0, 3, 0))
@@ -3061,24 +3061,77 @@ local function Main()
 			SetMain("Sweet Chalice | Spawning Dough King")
 			if clk() - (API.LastCakeSpawnAt or 0) >= 8 then
 				API.LastCakeSpawnAt = clk()
-				FH.LocalPlayerController.Methods.EquipTool:Call("Sweet Chalice")
-				task.wait(0.25)
-				local chNow = LocalPlayer.Character
-				if chNow and chNow:FindFirstChild("Sweet Chalice") then
-					pcall(CommF, "CakePrinceSpawner")
-				end
-				local consumed = not (API.HasTool and API.HasTool("Sweet Chalice"))
-				local deadline = clk() + (consumed and 4.0 or 0.35)
-				local spawned = nil
-				while API.ActivityAllowed() and clk() < deadline do
-					spawned = SS.Enemies["Dough King"] or RS:FindFirstChild("Dough King")
-					if spawned then
-						break
+				-- Ensure kills are actually at 0/500 ("open the portal") before trying to spawn Dough King.
+				local okPre, preRes = pcall(CommF, "CakePrinceSpawner", true)
+				local preLow = okPre and slower(tostring(preRes or ""):gsub("<[^>]+>", "")) or ""
+				local portalReady = okPre
+					and not preLow:find("%d")
+					and (preLow:find("open the portal", 1, true) ~= nil or preLow:find("portal", 1, true) ~= nil or preLow:find("sure", 1, true) ~= nil)
+				if portalReady then
+					local dripNpc = SS.NPCs["drip_mama"] or SS.NPCs["Cake Quest Giver 1"]
+					local dripPos = (dripNpc and dripNpc:GetPivot().Position) or Vector3.new(-2022.299, 36.928, -12030.977)
+					if CaculateDistance(dripPos) > 150 then
+						local flyEnd = clk() + 45
+						while API.ActivityAllowed() and CaculateDistance(dripPos) > 60 and clk() < flyEnd do
+							TweenController.Create(dripPos + Vector3.new(0, 6, 0))
+							task.wait(0.08)
+						end
 					end
-					task.wait(0.2)
-				end
-				if spawned and API.Modules and API.Modules.Sea3BossesAndWeapons then
-					return API.Modules.Sea3BossesAndWeapons.FightDoughKing(spawned)
+					_G.FastAttack = nil
+					local prevEatLock = API.EatFruitBusy
+					API.EatFruitBusy = "Sweet Chalice"
+					local spawnRes, postRes, hadInChar = nil, nil, false
+					pcall(function()
+						FH.LocalPlayerController.Methods.EquipTool:Call("Sweet Chalice")
+						local eqEnd = clk() + 2.0
+						while API.ActivityAllowed() and clk() < eqEnd do
+							local c = LocalPlayer.Character
+							if c and c:FindFirstChild("Sweet Chalice") then
+								break
+							end
+							FH.LocalPlayerController.Methods.EquipTool:Call("Sweet Chalice")
+							task.wait(0.1)
+						end
+						-- Wait + force one round-trip check while Sweet Chalice is held so server replication is guaranteed before spawning.
+						task.wait(0.6)
+						local c1 = LocalPlayer.Character
+						if c1 and c1:FindFirstChild("Sweet Chalice") then
+							local okPost, pRes = pcall(CommF, "CakePrinceSpawner", true)
+							postRes = okPost and tostring(pRes or "") or "err"
+							local postLow = slower(postRes:gsub("<[^>]+>", ""))
+							local stillReady = okPost
+								and not postLow:find("%d")
+								and (postLow:find("open the portal", 1, true) ~= nil or postLow:find("portal", 1, true) ~= nil or postLow:find("sure", 1, true) ~= nil)
+							local c2 = LocalPlayer.Character
+							hadInChar = c2 ~= nil and c2:FindFirstChild("Sweet Chalice") ~= nil
+							if stillReady and hadInChar then
+								local okSp, sRes = pcall(CommF, "CakePrinceSpawner")
+								spawnRes = okSp and tostring(sRes) or ("err:" .. tostring(sRes))
+							end
+						end
+					end)
+					API.EatFruitBusy = prevEatLock
+					local consumed = not (API.HasTool and API.HasTool("Sweet Chalice"))
+					API.Metrics.DoughKingSpawn = {
+						pre = tostring(preRes),
+						post = tostring(postRes),
+						hadInChar = hadInChar,
+						spawnRes = tostring(spawnRes),
+						consumed = consumed,
+						at = os.time(),
+					}
+					local deadline = clk() + (consumed and 4.5 or 0.35)
+					local spawned = nil
+					while API.ActivityAllowed() and clk() < deadline do
+						spawned = SS.Enemies["Dough King"] or RS:FindFirstChild("Dough King")
+						if spawned then
+							break
+						end
+						task.wait(0.2)
+					end
+					if spawned and API.Modules and API.Modules.Sea3BossesAndWeapons then
+						return API.Modules.Sea3BossesAndWeapons.FightDoughKing(spawned)
+					end
 				end
 			end
 			CombatController.Attack({ "Head Baker", "Baking Staff", "Cookie Crafter", "Cake Guard" })
