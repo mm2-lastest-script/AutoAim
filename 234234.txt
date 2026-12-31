@@ -694,6 +694,9 @@ local function Main()
 		end
 	end
 	function AddPoint()
+		if API.CheckAutoStatReset then
+			pcall(API.CheckAutoStatReset)
+		end
 		local pts = LocalPlayer.Data:FindFirstChild("Points")
 		if not pts or pts.Value <= 0 then
 			return
@@ -706,13 +709,22 @@ local function Main()
 		end
 		local remaining = pts.Value
 		local defTarget = clmp(tonumber(Config.DefenseTarget) or 1500, 1, MaxLevel)
-		local order = {
-			{ "Melee", MaxLevel },
-			{ "Defense", defTarget },
-			{ "Demon Fruit", MaxLevel },
-			{ "Defense", MaxLevel },
-			{ "Sword", MaxLevel },
-		}
+		local swordBuild = API.NeedsSwordStatBuild and API.NeedsSwordStatBuild() == true
+		local order = swordBuild
+			and {
+				{ "Melee", MaxLevel },
+				{ "Defense", defTarget },
+				{ "Sword", MaxLevel },
+				{ "Defense", MaxLevel },
+				{ "Demon Fruit", MaxLevel },
+			}
+			or {
+				{ "Melee", MaxLevel },
+				{ "Defense", defTarget },
+				{ "Demon Fruit", MaxLevel },
+				{ "Defense", MaxLevel },
+				{ "Sword", MaxLevel },
+			}
 		for _, step in order do
 			if remaining <= 0 then
 				break
@@ -3333,12 +3345,33 @@ local function Main()
 	local Support = (function()
 		local Support = {}
 		function Support.CanRoll(quote, beli, reserve)
-			return type(quote) == "table"
-				and quote.RequirementsMet == true
-				and type(quote.Price) == "table"
-				and type(quote.Price.Value) == "number"
-				and quote.Price.Value >= 0
-				and beli - quote.Price.Value >= reserve
+			if type(quote) ~= "table" then
+				return false
+			end
+			if quote.PaidRandomItemsRestricted and quote.PaidRandomItemsRestricted.Value == true then
+				return false
+			end
+			local minReserve = reserve or 0
+			local priceObj = quote.Price
+			if type(priceObj) == "table" then
+				if priceObj.RequirementMet == false then
+					return false
+				end
+				if type(priceObj.Value) == "number" then
+					if priceObj.Value < 0 or (beli - priceObj.Value) < minReserve then
+						return false
+					end
+				end
+			elseif quote.RequirementsMet ~= true then
+				return false
+			end
+			if quote.RequirementsMet == true then
+				return true
+			end
+			local levelOk = (quote.Level == nil) or quote.Level.RequirementMet ~= false
+			local cooldownOk = type(quote.Cooldown) == "table" and quote.Cooldown.RequirementMet == true
+			local priceOk = type(priceObj) == "table" and priceObj.RequirementMet == true
+			return levelOk and cooldownOk and priceOk
 		end
 		function Support.ClearSpinnerLocks(player)
 			pcall(function()
@@ -3375,21 +3408,57 @@ local function Main()
 		end
 		function Support.Random(config, api, player, reserve)
 			if not config.GetFruits or player.Data.Level.Value < 50 then
-				return
+				return false
 			end
-			local remote = RS.Modules.Net:FindFirstChild("RF/GachaNetworkRF")
+			local remote
+			local okNet, netMod = pcall(require, RS.Modules.Net)
+			if okNet and type(netMod) == "table" and netMod.RemoteFunction then
+				local okRf, rf = pcall(netMod.RemoteFunction, netMod, "GachaNetworkRF")
+				if okRf and rf then
+					remote = rf
+				end
+			end
+			remote = remote or RS.Modules.Net:FindFirstChild("RF/GachaNetworkRF")
 			if not remote then
-				return
+				api.Metrics.Gacha = { status = "missing GachaNetworkRF", at = os.time() }
+				return false
 			end
-			local quote =
-				Invoke(remote, { Context = "Check", BoxName = "ZiolesGacha", SpokeNPC = "Blox Fruit Gacha" })
-			if not Support.CanRoll(quote, player.Data.Beli.Value, reserve) or not api.ActivityAllowed() then
-				return
+			local okCheck, quote =
+				pcall(Invoke, remote, { Context = "Check", BoxName = "ZiolesGacha", SpokeNPC = "Blox Fruit Gacha" })
+			if not okCheck or not Support.CanRoll(quote, player.Data.Beli.Value, reserve) or api.Paused or api.HopInProgress then
+				local cdRem
+				if type(quote) == "table" and type(quote.Cooldown) == "table" and quote.Cooldown.RequirementMet == false then
+					local ends = tonumber(quote.Cooldown.TimeEnds)
+					if ends and ends > os.time() then
+						cdRem = clmp(ends - os.time(), 10, 7200)
+					end
+				end
+				api.Metrics.Gacha = {
+					status = not okCheck and "check_error" or (cdRem and "on_cooldown" or "not_ready"),
+					err = not okCheck and tostring(quote) or nil,
+					cdRem = cdRem,
+					at = os.time(),
+					cdMet = type(quote) == "table" and type(quote.Cooldown) == "table" and quote.Cooldown.RequirementMet
+						or nil,
+					priceMet = type(quote) == "table" and type(quote.Price) == "table" and quote.Price.RequirementMet
+						or nil,
+				}
+				return false, cdRem, not okCheck
 			end
-			local purchased = Invoke(remote, { Context = "Purchase", BoxName = "ZiolesGacha" }) == true
+			local okBuy, rawRes = pcall(Invoke, remote, { Context = "Purchase", BoxName = "ZiolesGacha" })
+			local purchased = okBuy
+				and rawRes ~= nil
+				and rawRes ~= false
+				and (type(rawRes) ~= "table" or (rawRes.Success ~= false and rawRes.Error == nil))
+			api.Metrics.Gacha = {
+				status = purchased and "purchased" or "purchase_rejected",
+				resultType = type(rawRes),
+				result = tostring(rawRes),
+				at = os.time(),
+			}
 			if purchased then
-				task.wait(0.8)
-				if api.ActivityAllowed() and not (api.IsRaidBusy and api.IsRaidBusy()) and not api.MeleeBuying then
+				EngineTask.wait(0.8)
+				if Running() and not api.Paused and not api.HopInProgress and not (api.IsRaidBusy and api.IsRaidBusy()) and not api.MeleeBuying then
 					Support.ClearSpinnerLocks(player)
 				end
 			end
@@ -6952,12 +7021,19 @@ local function Main()
 			if bones then
 				API.RollBones()
 			end
-			if fruit and API.ActivityAllowed() then
+			if fruit and Running() and not API.Paused and not API.HopInProgress then
 				lastRandom = clk()
-				if Support.Random(Config, API, LocalPlayer, 0) then
+				local rolled, cdRem, hadErr = Support.Random(Config, API, LocalPlayer, 0)
+				if rolled then
 					lastPurchase = os.time()
 					Storage:Set(gachaKey, lastPurchase)
 					Storage:Save()
+					nextInventoryRefresh = 0
+					pcall(RefreshInventory)
+				elseif cdRem and cdRem > 60 then
+					lastRandom = clk() + mmin(cdRem - 60, 7140)
+				elseif hadErr then
+					lastRandom = clk() - 30
 				end
 			end
 		end)
@@ -7467,7 +7543,9 @@ local function Main()
 			if not API.Paused then
 				API.BindActivity()
 				pcall(function()
-					if LocalPlayer.Data.Points.Value > 0 then
+					if API.CheckAutoStatReset and API.CheckAutoStatReset() then
+						AddPoint()
+					elseif LocalPlayer.Data.Points.Value > 0 then
 						AddPoint()
 					end
 					if API.BootComplete or API.IsRaidActive and API.IsRaidActive() then
@@ -7479,8 +7557,8 @@ local function Main()
 					pcall(RedeemAllCodes)
 				end
 				API.StoreFruitWhenIdle()
-				RollRewards()
 				API.EndActivity()
+				RollRewards()
 			end
 			task.wait(2)
 		end
@@ -8449,7 +8527,18 @@ local function Main()
 		end
 		local data = LocalPlayer:FindFirstChild("Data")
 		local fragments = data and data:FindFirstChild("Fragments")
-		local RAID_BATCH_FRUITS = 7
+		local RAID_BATCH_FRUITS = 10
+		state._beliRaidKey = "RaidBeliChipAt:" .. LocalPlayer.UserId
+		state._lastBeliRaidAt = tonumber(Storage:Get(state._beliRaidKey)) or 0
+		state._beliChipRetryAt = 0
+		state._canBeliRaid = function()
+			local chipName = raid:Get("CurrentChip")
+			if chipName == "Phoenix" or chipName == "Dough" then
+				return false
+			end
+			local beli = data and data:FindFirstChild("Beli") and data.Beli.Value or 0
+			return beli >= 100000 and (os.time() - state._lastBeliRaidAt) >= 7200 and clk() >= state._beliChipRetryAt
+		end
 		API.MissingHakiFragmentsCost = 0
 		local batchKey = "MeleeRaidBatch"
 		local batch = Storage:Get(batchKey)
@@ -8535,7 +8624,33 @@ local function Main()
 				total += 5000
 			end
 			local haki = API.Modules and API.Modules.LegendaryHaki
-			if haki and haki.AllBerriesReady() == true then total += haki.MissingCost() end
+			if haki and haki.MissingCost then
+				total += haki.MissingCost()
+			elseif Config.AutoSpawnRipIndra ~= false then
+				total += 22500
+			end
+			local resetsPending = 0
+			if
+				Config.Items
+				and Config.Items.CursedDualKatana ~= false
+				and not (API.HasOwnedItem and API.HasOwnedItem("Cursed Dual Katana"))
+			then
+				local yamaM = API.GetItemMastery and API.GetItemMastery("Yama") or 0
+				local tushitaM = API.GetItemMastery and API.GetItemMastery("Tushita") or 0
+				if yamaM < 350 or tushitaM < 350 then
+					resetsPending += 1
+				end
+			end
+			if API.NeedsFruitStatResetNow and API.NeedsFruitStatResetNow() then
+				resetsPending += 1
+			end
+			local freeResetCodes = API.UnusedResetCodeCount and API.UnusedResetCodeCount() or 0
+			if resetsPending > freeResetCodes then
+				total += (resetsPending - freeResetCodes) * 2500
+			elseif resetsPending > 0 then
+				-- Keep at least 2,500 F safety buffer in case refund codes were already redeemed earlier.
+				total += 2500
+			end
 			return total
 		end
 		local function setBatch(active, status)
@@ -8575,7 +8690,11 @@ local function Main()
 			local heldFruit = getUnstorableHeldFruit()
 			local fruit, count = raid.Methods.GetRaidableFruit:Call()
 			local chip = CheckSpecialMicrochip()
+			local beliBonus = state._canBeliRaid() and 1 or 0
+			local totalRaids = count + beliBonus
 			budget.stock = count
+			budget.beliBonus = beliBonus
+			budget.totalRaids = totalRaids
 			budget.heldUnstorable = heldFruit and heldFruit.Name or nil
 			if heldFruit then
 				budget.status = "immediate raid (unstorable fruit: " .. heldFruit.Name .. ")"
@@ -8583,22 +8702,22 @@ local function Main()
 			end
 			if chip then
 				budget.status = "raid chip ready"
-				return true, fruit
+				return true, fruit or (beliBonus > 0 and { BeliOnly = true } or nil)
 			end
 			if not batch.active then
-				if count < RAID_BATCH_FRUITS then
-					budget.status = "waiting for fruit stock (" .. count .. "/" .. RAID_BATCH_FRUITS .. ")"
+				if totalRaids < RAID_BATCH_FRUITS then
+					budget.status = "waiting for raid stock (" .. count .. " fruits + " .. beliBonus .. " beli / " .. RAID_BATCH_FRUITS .. ")"
 					return false
 				end
-				setBatch(true, RAID_BATCH_FRUITS .. " fruits stock ready")
+				setBatch(true, count .. " fruits + " .. beliBonus .. " beli raid ready")
 			end
-			if count <= 0 then
+			if totalRaids <= 0 then
 				setBatch(false, "stock exhausted")
-				budget.status = "waiting for fruit stock (" .. count .. "/" .. RAID_BATCH_FRUITS .. ")"
+				budget.status = "waiting for raid stock (0/" .. RAID_BATCH_FRUITS .. ")"
 				return false
 			end
-			budget.status = "raid batch active (" .. count .. " fruits left)"
-			return true, fruit
+			budget.status = "raid batch active (" .. count .. " fruits + " .. beliBonus .. " beli left)"
+			return true, fruit or { BeliOnly = true }
 		end
 		function API.FragmentBossTarget()
 			if SeaIndex ~= 3 or not API.InventoryKnown or not fragments or batch.active
@@ -8638,12 +8757,19 @@ local function Main()
 					end
 					local haki = API.Modules and API.Modules.LegendaryHaki
 					if haki and haki.AllBerriesReady() == true then need = mmax(need, haki.MissingCost()) end
+					if
+						((API.NeedsFruitStatResetNow and API.NeedsFruitStatResetNow())
+							or (API.NeedsSwordStatResetNow and API.NeedsSwordStatResetNow()))
+						and (API.UnusedResetCodeCount and API.UnusedResetCodeCount() or 0) == 0
+					then
+						need = mmax(need, 2500)
+					end
 					needed = mmin(needed, need)
 				end
 			end
 			if not needed or needed <= fragments.Value then return nil end
 			local _, count = raid.Methods.GetRaidableFruit:Call()
-			if count >= RAID_BATCH_FRUITS then return nil end
+			if count + (state._canBeliRaid() and 1 or 0) >= RAID_BATCH_FRUITS then return nil end
 			local target = Config.FragmentBoss == "Tyrant" and "tyrantoftheskies" or "cakeprince"
 			if API.ApiTargetCooling and API.ApiTargetCooling(target) then return nil end
 			if Config.Hop and Config.Hop.Enable == false and not (API.FindTargetInZone and API.FindTargetInZone(target)) then return nil end
@@ -9356,6 +9482,9 @@ local function Main()
 						return
 					end
 					fruit = fruit or getUnstorableHeldFruit() or raid.Methods.GetRaidableFruit:Call()
+					if not fruit and state._canBeliRaid() then
+						fruit = { BeliOnly = true }
+					end
 					if not fruit then
 						clearStart("waiting for chip or raidable fruit", 10)
 						return
@@ -9369,12 +9498,15 @@ local function Main()
 					end
 					state.status = "buying chip"
 					SetMain("Auto Raid - Buying Chip - " .. raid:Get("CurrentChip"))
-					if reservedFruit and reservedFruit ~= fruit.Name then
-						releaseRaidFruit()
-					end
-					reservedFruit = fruit.Name
-					if not tfind(SS.IgnoreStoreFruits, reservedFruit) then
-						tins(SS.IgnoreStoreFruits, reservedFruit)
+					local isBeliOnly = fruit.BeliOnly == true
+					if not isBeliOnly then
+						if reservedFruit and reservedFruit ~= fruit.Name then
+							releaseRaidFruit()
+						end
+						reservedFruit = fruit.Name
+						if not tfind(SS.IgnoreStoreFruits, reservedFruit) then
+							tins(SS.IgnoreStoreFruits, reservedFruit)
+						end
 					end
 					local chipName = raid:Get("CurrentChip")
 					local chipCurrency = (chipName == "Phoenix" or chipName == "Dough") and "Fragments" or "Beli"
@@ -9386,6 +9518,9 @@ local function Main()
 						return handle ~= nil and handle:FindFirstChild("Eat") ~= nil
 					end
 					local function findLoadedFruit()
+						if isBeliOnly then
+							return nil
+						end
 						local bp = LocalPlayer:FindFirstChild("Backpack")
 						local ch = LocalPlayer.Character
 						if
@@ -9415,13 +9550,24 @@ local function Main()
 						return nil
 					end
 					local okChip, chipRes = false, nil
-					if not fruit.FromHand and not findLoadedFruit() then
+					local boughtWithBeli = false
+					if not fruit.FromHand and not findLoadedFruit() and (chipCurrency ~= "Beli" or state._canBeliRaid()) then
 						okChip, chipRes = pcall(CommF, "RaidsNpc", "Select", chipName, chipCurrency, nil)
 						if okChip and chipRes == 1 then
 							waitFor(CheckSpecialMicrochip, 1.5)
 						end
+						if CheckSpecialMicrochip() then
+							if chipCurrency == "Beli" then
+								boughtWithBeli = true
+								state._lastBeliRaidAt = os.time()
+								Storage:Set(state._beliRaidKey, state._lastBeliRaidAt)
+								Storage:Save()
+							end
+						elseif chipCurrency == "Beli" then
+							state._beliChipRetryAt = clk() + 600
+						end
 					end
-					if not CheckSpecialMicrochip() then
+					if not CheckSpecialMicrochip() and not isBeliOnly then
 						if fruit.FromHand then
 							if fruit.Tool and fruit.Tool.Parent == character and human and human.Parent then
 								pcall(human.UnequipTools, human)
@@ -9471,7 +9617,7 @@ local function Main()
 						return
 					else
 						releaseRaidFruit()
-						if not fruit.FromHand then
+						if not fruit.FromHand and not isBeliOnly and not boughtWithBeli then
 							if SS.UnstorableFruits then
 								SS.UnstorableFruits[fruit.Name] = nil
 							end
@@ -9777,6 +9923,190 @@ local function Main()
 			error(errRun, 0)
 		end
 	end
+	;(function()
+	local statResetCodes = { "KITT_RESET", "Sub2UncleKizaru", "SUB2GAMERROBOT_RESET1" }
+	local statResetKey = "StatResetCodes:" .. LocalPlayer.UserId
+	local resetCodeLedger = Storage:Get(statResetKey) or {}
+	local statResetInFlight, nextStatResetAt = false, 0
+	local function readStatsMap()
+		local map = {}
+		local st = LocalPlayer:FindFirstChild("Data") and LocalPlayer.Data:FindFirstChild("Stats")
+		if st then
+			for _, h in st:GetChildren() do
+				if h and h:FindFirstChild("Level") then
+					map[h.Name] = h.Level.Value
+				end
+			end
+		end
+		return map
+	end
+	function API.UnusedResetCodeCount()
+		local n = 0
+		for _, code in statResetCodes do
+			if not resetCodeLedger[code] then
+				n += 1
+			end
+		end
+		return n
+	end
+	function API.NeedsSwordStatBuild()
+		if SeaIndex ~= 3 or (Config.Items and Config.Items.CursedDualKatana == false) then
+			return false
+		end
+		if API.HasOwnedItem and API.HasOwnedItem("Cursed Dual Katana") then
+			return false
+		end
+		if API.SwordMasteryMode == true then
+			return true
+		end
+		local s3 = API.Modules and API.Modules.Sea3BossesAndWeapons
+		if s3 and s3.PendingSwordMastery and s3.PendingSwordMastery() ~= nil then
+			return true
+		end
+		if
+			s3
+			and s3.IsGodhumanMasteryReady
+			and s3.IsGodhumanMasteryReady()
+			and API.HasOwnedItem
+			and (API.HasOwnedItem("Yama") or API.HasOwnedItem("Tushita"))
+		then
+			return true
+		end
+		return false
+	end
+	function API.NeedsSwordStatResetNow()
+		if not API.NeedsSwordStatBuild() then
+			return false
+		end
+		local d = LocalPlayer:FindFirstChild("Data")
+		local lvl = d and d:FindFirstChild("Level") and d.Level.Value or 0
+		local pts = d and d:FindFirstChild("Points") and d.Points.Value or 0
+		if lvl < 1500 then
+			return false
+		end
+		local w = readStatsMap()
+		local defTarget = clmp(tonumber(Config.DefenseTarget) or 1500, 1, MaxLevel)
+		local sword = w.Sword or 0
+		local fruit = w["Demon Fruit"] or 0
+		local def = w.Defense or 0
+		if sword + pts >= mmin(1000, MaxLevel) then
+			return false
+		end
+		return fruit >= 500 or def > defTarget + 500
+	end
+	function API.NeedsFruitStatResetNow()
+		if Config.AutoDoubleDamage == false or API.NeedsSwordStatBuild() then
+			return false
+		end
+		if not (API.HasLeftClickFruit and API.HasLeftClickFruit()) then
+			return false
+		end
+		local d = LocalPlayer:FindFirstChild("Data")
+		local pts = d and d:FindFirstChild("Points") and d.Points.Value or 0
+		if pts >= 300 then
+			return false
+		end
+		local w = readStatsMap()
+		local defTarget = clmp(tonumber(Config.DefenseTarget) or 1500, 1, MaxLevel)
+		local melee = w.Melee or 0
+		local def = w.Defense or 0
+		local fruit = w["Demon Fruit"] or 0
+		local sword = w.Sword or 0
+		if fruit >= MaxLevel then
+			return false
+		end
+		if sword >= 300 then
+			return true
+		end
+		return def > defTarget + 250 and fruit < mmin(MaxLevel - 250, 2000) and melee >= MaxLevel - 200
+	end
+	function API.TryStatReset(reason)
+		if statResetInFlight or clk() < nextStatResetAt or not API.ActivityAllowed() then
+			return false
+		end
+		if API.InCdkDimension or (API.IsRaidBusy and API.IsRaidBusy()) or API.EatFruitBusy then
+			return false
+		end
+		statResetInFlight = true
+		nextStatResetAt = clk() + 45
+		local didReset = false
+		local okRun = pcall(function()
+			local ptsObj = LocalPlayer.Data:FindFirstChild("Points")
+			local beforePts = ptsObj and ptsObj.Value or 0
+			local function confirmReset()
+				local dl = clk() + 2
+				while clk() < dl do
+					local nowPts = ptsObj and ptsObj.Value or 0
+					if nowPts >= beforePts + 50 then
+						return true
+					end
+					local st = readStatsMap()
+					if (st.Melee or 0) <= 1 and (st.Defense or 0) <= 1 and (st["Demon Fruit"] or 0) <= 1 and (st.Sword or 0) <= 1 then
+						return true
+					end
+					task.wait(0.15)
+				end
+				return false
+			end
+			-- 1) Prefer free stat refund codes before spending 2,500 Fragments.
+			local dirty = false
+			for _, code in statResetCodes do
+				if not resetCodeLedger[code] then
+					local ok, resp, extra = pcall(Invoke, Remotes.Redeem, code)
+					local msg = type(resp) == "string" and resp or type(extra) == "string" and extra or ""
+					local txt = slower(msg)
+					local retryable = txt:find("wait", 1, true) ~= nil
+						or txt:find("slow", 1, true) ~= nil
+						or txt:find("cooldown", 1, true) ~= nil
+					if ok and not retryable then
+						resetCodeLedger[code] = { ok = ok, response = tostring(resp), message = msg, at = os.time() }
+						dirty = true
+					end
+					if ok and confirmReset() then
+						didReset = true
+						API.Metrics.StatReset = { method = "code:" .. code, reason = reason, at = os.time() }
+						break
+					end
+					task.wait(0.2)
+				end
+			end
+			if dirty then
+				Storage:Set(statResetKey, resetCodeLedger)
+				Storage:Save()
+			end
+			-- 2) Fallback: Plokster Stat Refund (2,500 Fragments, Sea 2 & Sea 3).
+			if not didReset and SeaIndex >= 2 then
+				local frags = LocalPlayer.Data:FindFirstChild("Fragments")
+				if frags and frags.Value >= 2500 then
+					pcall(CommF, "BlackbeardReward", "Refund", "1")
+					task.wait(0.15)
+					pcall(CommF, "BlackbeardReward", "Refund", "2")
+					if confirmReset() then
+						didReset = true
+						API.Metrics.StatReset = { method = "plokster_2500F", reason = reason, at = os.time() }
+					end
+				end
+			end
+		end)
+		if not didReset then
+			nextStatResetAt = clk() + 180
+		end
+		statResetInFlight = false
+		return okRun and didReset
+	end
+	function API.CheckAutoStatReset()
+		if not API.BootComplete or not API.InventoryKnown or statResetInFlight or clk() < nextStatResetAt then
+			return false
+		end
+		if API.NeedsSwordStatResetNow() then
+			return API.TryStatReset("sword_mastery")
+		end
+		if API.NeedsFruitStatResetNow() then
+			return API.TryStatReset("fruit_farm")
+		end
+		return false
+	end
+	end)()
 	end
 	local rejoinPending = false
 	API.Rejoin = { attempts = 0 }
@@ -12831,6 +13161,9 @@ local function Main()
 					if info.mode == "mastery" then
 						API.SwordMasteryMode = true
 						SS.ForceSword = info.sword
+						if API.CheckAutoStatReset and API.CheckAutoStatReset() then
+							pcall(AddPoint)
+						end
 						equipItem(info.sword)
 						SetSub("Sword Mastery | " .. info.sword .. " (" .. info.mastery .. " / 350)")
 						FarmLevelQuest()
@@ -15773,6 +16106,9 @@ local function Main()
 		end
 	end)
 	if not API.Paused then
+		if API.CheckAutoStatReset then
+			pcall(API.CheckAutoStatReset)
+		end
 		AddPoint()
 	end
 	pcall(function()
